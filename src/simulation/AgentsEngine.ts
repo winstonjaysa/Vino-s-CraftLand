@@ -36,6 +36,7 @@ interface NavNode {
   gz: number;
   x: number;
   z: number;
+  isRoad: boolean;
   isBridge: boolean;
   isPier: boolean;
 }
@@ -178,6 +179,7 @@ export class AgentsEngine {
 
   private activeBridges: BridgeDescriptor[] = [];
   private activePiers: PierDescriptor[] = [];
+  private knownBuildingKeys = new Set<string>();
 
   private kayKit = new KayKitCharacterLibrary();
   private boatLib = new BoatModelLibrary();
@@ -840,23 +842,54 @@ export class AgentsEngine {
           const onActiveBridge = this.isPointOnBridge(x, z);
           if (isWaterCell) {
             if (onActiveBridge) {
-              this.roadNodesMap.set(key, { key, gx, gz, x, z, isBridge: true, isPier: false });
+              this.roadNodesMap.set(key, { key, gx, gz, x, z, isRoad: true, isBridge: true, isPier: false });
               this.roadNodeKeys.push(key);
             }
           } else if (world.sampleHeight(x, z) >= 0.22 || onActiveBridge) {
-            this.roadNodesMap.set(key, { key, gx, gz, x, z, isBridge: onActiveBridge, isPier: false });
+            this.roadNodesMap.set(key, { key, gx, gz, x, z, isRoad: true, isBridge: onActiveBridge, isPier: false });
             this.roadNodeKeys.push(key);
           }
         }
 
         if (this.isMeadowCellClearForDeer(gx, gz, world)) {
-          this.meadowNodesMap.set(key, { key, gx, gz, x, z, isBridge: false, isPier: false });
+          this.meadowNodesMap.set(key, { key, gx, gz, x, z, isRoad: false, isBridge: false, isPier: false });
           this.meadowNodeKeys.push(key);
         }
       }
     }
 
-    // 2. Connect 4-way orthogonal road/bridge edges (never diagonal so villagers never clip building corners!)
+    // 1b. Collect dry walkable courtyard / village yard cells around EVERY building (radius 2)
+    // so villagers naturally inhabit & stroll around new settlements even BEFORE roads are painted!
+    for (const b of layout.buildings) {
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const nx = b.gx + dx;
+          const nz = b.gz + dz;
+          if (nx < 1 || nx >= world.size - 1 || nz < 1 || nz >= world.size - 1) continue;
+          const key = cellKey(nx, nz);
+          if (this.roadNodesMap.has(key)) continue;
+          if (!world.isLand(nx, nz)) continue;
+          if (this.isCellSolidObstacle(nx, nz, world)) continue;
+          const { x, z } = world.cellToWorld(nx, nz);
+          if (world.sampleSlope(x, z) > 0.65) continue;
+          if (!this.isVillagerPointSafe(x, z, world)) continue;
+          this.roadNodesMap.set(key, {
+            key,
+            gx: nx,
+            gz: nz,
+            x,
+            z,
+            isRoad: false,
+            isBridge: false,
+            isPier: false,
+          });
+          this.roadNodeKeys.push(key);
+        }
+      }
+    }
+
+    // 2. Connect 4-way orthogonal walkable edges (never diagonal so villagers never clip building corners!)
     const dirs4: [number, number][] = [
       [1, 0],
       [-1, 0],
@@ -874,39 +907,58 @@ export class AgentsEngine {
       this.roadGraph.set(node.key, neighbors);
     }
 
-    // 3. Connect pier promenade endpoints ONLY when the walk from shore road to pier deck stays 100% safe & dry!
+    // 3. Connect pier promenade decks (both connected to shore roads/yards AND standalone harbor piers!)
     layout.piers.forEach((pier, pi) => {
-      const shoreKey = this.findNearestGraphNodeKey(pier.x, pier.z, this.roadNodesMap, 1.55);
-      if (!shoreKey) return;
-      const shoreNode = this.roadNodesMap.get(shoreKey)!;
-      const px = pier.x + pier.dirX * (pier.length * 0.6);
-      const pz = pier.z + pier.dirZ * (pier.length * 0.6);
-      // Verify intermediate points between shore road & pier deck never cross open water
-      const mid1Safe = this.isVillagerPointSafe(
-        shoreNode.x * 0.65 + px * 0.35,
-        shoreNode.z * 0.65 + pz * 0.35,
-        world
-      );
-      const mid2Safe = this.isVillagerPointSafe(
-        shoreNode.x * 0.35 + px * 0.65,
-        shoreNode.z * 0.35 + pz * 0.65,
-        world
-      );
-      if (!mid1Safe || !mid2Safe) return;
+      const baseX = pier.x + pier.dirX * (pier.length * 0.22);
+      const baseZ = pier.z + pier.dirZ * (pier.length * 0.22);
+      const tipX = pier.x + pier.dirX * (pier.length * 0.68);
+      const tipZ = pier.z + pier.dirZ * (pier.length * 0.68);
 
-      const pKey = `pier_${pi}`;
-      this.roadNodesMap.set(pKey, {
-        key: pKey,
+      const shoreKey = this.findNearestGraphNodeKey(pier.x, pier.z, this.roadNodesMap, 1.65);
+      let canConnectShore = false;
+      if (shoreKey) {
+        const shoreNode = this.roadNodesMap.get(shoreKey)!;
+        const mid1Safe = this.isVillagerPointSafe(
+          shoreNode.x * 0.65 + baseX * 0.35,
+          shoreNode.z * 0.65 + baseZ * 0.35,
+          world
+        );
+        const mid2Safe = this.isVillagerPointSafe(
+          shoreNode.x * 0.35 + baseX * 0.65,
+          shoreNode.z * 0.35 + baseZ * 0.65,
+          world
+        );
+        canConnectShore = mid1Safe && mid2Safe;
+      }
+
+      const pBaseKey = `pier_${pi}_a`;
+      const pTipKey = `pier_${pi}_b`;
+      this.roadNodesMap.set(pBaseKey, {
+        key: pBaseKey,
         gx: pier.gx,
         gz: pier.gz,
-        x: px,
-        z: pz,
+        x: baseX,
+        z: baseZ,
+        isRoad: true,
         isBridge: false,
         isPier: true,
       });
-      this.roadNodeKeys.push(pKey);
-      this.roadGraph.set(pKey, [shoreKey]);
-      this.roadGraph.get(shoreKey)?.push(pKey);
+      this.roadNodesMap.set(pTipKey, {
+        key: pTipKey,
+        gx: pier.gx,
+        gz: pier.gz,
+        x: tipX,
+        z: tipZ,
+        isRoad: true,
+        isBridge: false,
+        isPier: true,
+      });
+      this.roadNodeKeys.push(pBaseKey, pTipKey);
+      this.roadGraph.set(pBaseKey, canConnectShore && shoreKey ? [shoreKey, pTipKey] : [pTipKey]);
+      this.roadGraph.set(pTipKey, [pBaseKey]);
+      if (canConnectShore && shoreKey) {
+        this.roadGraph.get(shoreKey)?.push(pBaseKey);
+      }
     });
 
     // 4. Connect meadow graph (4-way + safe diagonals where BOTH flanking cardinals are also clear!)
@@ -1018,6 +1070,7 @@ export class AgentsEngine {
     this.villagers = [];
     for (const s of this.sailboats) this.group.remove(s.group);
     this.sailboats = [];
+    this.knownBuildingKeys.clear();
   }
 
   private pickSafeMeadowNode(world: WorldState): NavNode | null {
@@ -1033,21 +1086,82 @@ export class AgentsEngine {
     return null;
   }
 
-  private pickSafeRoadNode(world: WorldState): NavNode | null {
-    if (this.roadNodeKeys.length === 0) return null;
+  private pickSafeRoadNode(world: WorldState, preferredKeys?: string[]): NavNode | null {
+    const pool = preferredKeys && preferredKeys.length > 0 ? preferredKeys : this.roadNodeKeys;
+    if (pool.length === 0) return null;
     for (let tries = 0; tries < 24; tries++) {
-      const key = this.roadNodeKeys[Math.floor(Math.random() * this.roadNodeKeys.length)];
+      const key = pool[Math.floor(Math.random() * pool.length)];
       const node = this.roadNodesMap.get(key);
       if (node && this.isVillagerPointSafe(node.x, node.z, world)) return node;
     }
-    for (const node of this.roadNodesMap.values()) {
-      if (this.isVillagerPointSafe(node.x, node.z, world)) return node;
+    for (const key of pool) {
+      const node = this.roadNodesMap.get(key);
+      if (node && this.isVillagerPointSafe(node.x, node.z, world)) return node;
     }
     return null;
   }
 
+  private computeWalkComponents(layout: ArchitectureLayout): {
+    nodeToComp: Map<string, number>;
+    comps: {
+      id: number;
+      nodeKeys: string[];
+      buildingCount: number;
+    }[];
+  } {
+    const nodeToComp = new Map<string, number>();
+    const comps: { id: number; nodeKeys: string[]; buildingCount: number }[] = [];
+
+    for (const startKey of this.roadNodeKeys) {
+      if (nodeToComp.has(startKey)) continue;
+      const compId = comps.length;
+      const nodeKeys: string[] = [];
+      const queue: string[] = [startKey];
+      nodeToComp.set(startKey, compId);
+      let head = 0;
+      while (head < queue.length) {
+        const cur = queue[head++];
+        nodeKeys.push(cur);
+        const nbrs = this.roadGraph.get(cur);
+        if (!nbrs) continue;
+        for (const nk of nbrs) {
+          if (!nodeToComp.has(nk)) {
+            nodeToComp.set(nk, compId);
+            queue.push(nk);
+          }
+        }
+      }
+      comps.push({ id: compId, nodeKeys, buildingCount: 0 });
+    }
+
+    // Count how many buildings belong to each connected walkable settlement zone
+    for (const b of layout.buildings) {
+      const nearKey = this.findNearestGraphNodeKey(b.x, b.z, this.roadNodesMap, 4.2);
+      if (!nearKey) continue;
+      const compId = nodeToComp.get(nearKey);
+      if (compId !== undefined) {
+        comps[compId].buildingCount++;
+      }
+    }
+
+    return { nodeToComp, comps };
+  }
+
   public syncWithWorld(world: WorldState, layout: ArchitectureLayout): void {
     this.rebuildNavigationGraphs(world, layout);
+
+    // Track newly constructed buildings so villagers discover & walk/move over to new neighborhoods!
+    const hadKnownBuildings = this.knownBuildingKeys.size > 0;
+    const newBuildings: { x: number; z: number }[] = [];
+    const nextBuildingKeys = new Set<string>();
+    for (const b of layout.buildings) {
+      const bk = `${b.gx},${b.gz}`;
+      nextBuildingKeys.add(bk);
+      if (hadKnownBuildings && !this.knownBuildingKeys.has(bk)) {
+        newBuildings.push({ x: b.x, z: b.z });
+      }
+    }
+    this.knownBuildingKeys = nextBuildingKeys;
 
     // 1. Sync Deer (strictly on dry open meadow nodes — ZERO deer on Open Sea!)
     const desiredDeer =
@@ -1112,14 +1226,18 @@ export class AgentsEngine {
       this.spawnButterfly(spot.x, spot.z);
     }
 
-    // 3. Sync Villagers (strictly on verified dry road/bridge/pier network — NEVER standing on sea!)
+    // 3. Sync Villagers (gentle natural growth: 2+ buildings -> 1 villager, scaling smoothly up to 8 max,
+    // working on BOTH roads AND building courtyards/piers, and discovering newly built islands & neighborhoods!)
     const desiredVillagers =
-      layout.buildings.length > 0 && this.roadNodeKeys.length > 1
-        ? Math.min(10, Math.max(4, Math.floor(layout.buildings.length * 0.9)))
+      layout.buildings.length >= 2 && this.roadNodeKeys.length > 0
+        ? Math.min(8, Math.max(1, Math.floor((layout.buildings.length + 1) / 3)))
         : 0;
+
     while (this.villagers.length > desiredVillagers) {
       this.group.remove(this.villagers.pop()!.group);
     }
+
+    // Relocate any villager whose ground was erased or built over
     for (let i = this.villagers.length - 1; i >= 0; i--) {
       const v = this.villagers[i];
       v.path = [];
@@ -1141,10 +1259,123 @@ export class AgentsEngine {
         }
       }
     }
+
+    // Analyze connected inhabited islands/neighborhoods so new settlements always attract people!
+    const { nodeToComp, comps } = this.computeWalkComponents(layout);
+    const inhabitedComps = comps.filter((c) => c.buildingCount > 0 && c.nodeKeys.length > 0);
+    const getVillagerComp = (v: VillagerAgent): number => {
+      const k = this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 3.2);
+      return k !== null ? (nodeToComp.get(k) ?? -1) : -1;
+    };
+    const countPerComp = new Map<number, number>();
+    for (const v of this.villagers) {
+      const cid = getVillagerComp(v);
+      if (cid >= 0) countPerComp.set(cid, (countPerComp.get(cid) ?? 0) + 1);
+    }
+
+    // Spawn missing villagers in whichever inhabited settlement is most underserved (or where a new house was just built!)
     while (this.villagers.length < desiredVillagers) {
-      const spot = this.pickSafeRoadNode(world);
-      if (!spot) break;
-      this.spawnVillager(spot.x, spot.z, world);
+      let chosenSpot: NavNode | null = null;
+      let chosenCompId = -1;
+
+      if (inhabitedComps.length > 0) {
+        let bestComp = inhabitedComps[0];
+        let bestPriority = -Infinity;
+        for (const c of inhabitedComps) {
+          const curCount = countPerComp.get(c.id) ?? 0;
+          // Strongly prioritize inhabited islands with 0 villagers, then balance villagers-per-building
+          const priority =
+            (curCount === 0 ? 100 : 0) + c.buildingCount / (curCount + 1);
+          if (priority > bestPriority) {
+            bestPriority = priority;
+            bestComp = c;
+          }
+        }
+        chosenCompId = bestComp.id;
+        // If a brand-new building is in this settlement, spawn right near it!
+        for (const nb of newBuildings) {
+          const nearKey = this.findNearestGraphNodeKey(nb.x, nb.z, this.roadNodesMap, 4.2);
+          if (nearKey && nodeToComp.get(nearKey) === bestComp.id) {
+            const node = this.roadNodesMap.get(nearKey);
+            if (node && this.isVillagerPointSafe(node.x, node.z, world)) {
+              chosenSpot = node;
+              break;
+            }
+          }
+        }
+        if (!chosenSpot) {
+          chosenSpot = this.pickSafeRoadNode(world, bestComp.nodeKeys);
+        }
+      }
+
+      if (!chosenSpot) {
+        chosenSpot = this.pickSafeRoadNode(world);
+      }
+      if (!chosenSpot) break;
+      this.spawnVillager(chosenSpot.x, chosenSpot.z, world);
+      if (chosenCompId >= 0) {
+        countPerComp.set(chosenCompId, (countPerComp.get(chosenCompId) ?? 0) + 1);
+      }
+    }
+
+    // If a brand-new separate island has 2+ buildings and 0 villagers (e.g. already at the 8-villager cap),
+    // move 1 villager over from the most crowded island so the new settlement comes alive without overpopulating!
+    for (const comp of inhabitedComps) {
+      if (comp.buildingCount < 2) continue;
+      if ((countPerComp.get(comp.id) ?? 0) > 0) continue;
+
+      let donorCompId = -1;
+      let maxCount = 1;
+      for (const [cid, cnt] of countPerComp.entries()) {
+        if (cnt > maxCount) {
+          maxCount = cnt;
+          donorCompId = cid;
+        }
+      }
+      if (donorCompId < 0) break;
+
+      const donor = this.villagers.find((v) => getVillagerComp(v) === donorCompId);
+      const dest = this.pickSafeRoadNode(world, comp.nodeKeys);
+      if (donor && dest) {
+        donor.x = dest.x;
+        donor.z = dest.z;
+        donor.path = [];
+        donor.waitTimer = 0.4;
+        donor.group.position.set(donor.x, this.sampleWalkHeight(donor.x, donor.z, world), donor.z);
+        countPerComp.set(donorCompId, maxCount - 1);
+        countPerComp.set(comp.id, 1);
+      }
+    }
+
+    // If new buildings were placed on connected land/bridges, invite 1-2 nearby villagers to walk over and explore!
+    if (newBuildings.length > 0 && this.villagers.length > 0) {
+      const nb = newBuildings[newBuildings.length - 1];
+      const goalKey = this.findNearestGraphNodeKey(nb.x, nb.z, this.roadNodesMap, 4.5);
+      if (goalKey) {
+        const goalComp = nodeToComp.get(goalKey);
+        const candidates = this.villagers
+          .filter((v) => getVillagerComp(v) === goalComp && Math.hypot(v.x - nb.x, v.z - nb.z) > 2.8)
+          .sort((a, b) => Math.hypot(a.x - nb.x, a.z - nb.z) - Math.hypot(b.x - nb.x, b.z - nb.z));
+
+        let dispatched = 0;
+        for (const v of candidates) {
+          if (dispatched >= 2) break;
+          const startKey = this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 3.0);
+          if (!startKey || startKey === goalKey) continue;
+          const route = this.findGraphPath(
+            startKey,
+            this.roadGraph,
+            this.roadNodesMap,
+            (reachable) => (reachable.includes(goalKey) ? goalKey : null),
+            30
+          );
+          if (route.length > 0) {
+            v.path = route;
+            v.waitTimer = 0;
+            dispatched++;
+          }
+        }
+      }
     }
 
     // 4. Sync Boats (1 Royal Yacht + 2 Wooden Jute Boats spawned strictly in deep clear water away from bridges/piers)
@@ -1801,7 +2032,7 @@ export class AgentsEngine {
         continue;
       }
 
-      // Need a fresh road/bridge/pier BFS route!
+      // Need a fresh walkable BFS route (prefers roads/bridges/piers when present, and also explores yards!)
       if (v.path.length === 0) {
         const startKey = this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 3.0);
         if (startKey) {
@@ -1813,12 +2044,14 @@ export class AgentsEngine {
               const scenic = reachable.filter((rk) => {
                 const n = this.roadNodesMap.get(rk)!;
                 const d = Math.hypot(n.x - v.x, n.z - v.z);
-                return d >= 2.0 && d <= 14.0;
+                return d >= 1.1 && d <= 16.0;
               });
-              const pool = scenic.length > 0 ? scenic : reachable;
+              const basePool = scenic.length > 0 ? scenic : reachable;
+              const roadPool = basePool.filter((rk) => this.roadNodesMap.get(rk)?.isRoad);
+              const pool = roadPool.length > 0 && Math.random() < 0.65 ? roadPool : basePool;
               return pool[Math.floor(Math.random() * pool.length)];
             },
-            16
+            18
           );
         }
         if (v.path.length === 0) {
