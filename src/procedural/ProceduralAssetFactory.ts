@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   BridgeDescriptor,
   BuildingDescriptor,
@@ -332,6 +333,10 @@ export class ProceduralAssetFactory {
   private pineCloudGeos: THREE.BufferGeometry[];
   private bushCloudGeo: THREE.BufferGeometry;
 
+  // Shared GPU shader material for cozy ambient Christmas string lights (100% invisible during daytime, glowing & twinkling ONLY at night!)
+  private christmasLightsMat: THREE.ShaderMaterial;
+  private sharedGeoSet: Set<THREE.BufferGeometry>;
+
   constructor(textures: PainterlyTextureLibrary) {
     this.sharedUniforms = {
       uTime: { value: 0 },
@@ -415,6 +420,63 @@ export class ProceduralAssetFactory {
         });
       },
     };
+
+    this.sharedGeoSet = new Set<THREE.BufferGeometry>([
+      this.sharedBox,
+      this.sharedCyl,
+      this.sharedCone,
+      this.sharedPlane,
+      this.sharedDodeca,
+      this.gableRoofGeo,
+      this.hipRoofGeo,
+      ...this.broadleafCloudGeos,
+      ...this.pineCloudGeos,
+      this.bushCloudGeo,
+    ]);
+
+    this.christmasLightsMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uNightGlow: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aColor;
+        attribute float aPhase;
+        uniform float uTime;
+        uniform float uNightGlow;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          vColor = aColor;
+          float wave = sin(uTime * (2.2 + aPhase * 1.1) + aPhase * 17.3) * 0.5 + 0.5;
+          vTwinkle = 0.72 + 0.28 * wave;
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          float dist = max(1.0, -mvPosition.z);
+          // Hide points completely during day by collapsing point size to 0
+          gl_PointSize = uNightGlow > 0.02 ? clamp((155.0 / dist) * (0.88 + 0.24 * wave), 2.8, 13.0) : 0.0;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uNightGlow;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          if (uNightGlow <= 0.02) discard;
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float r2 = dot(c, c);
+          if (r2 > 0.25) discard;
+          float core = exp(-r2 * 36.0);
+          float halo = exp(-r2 * 9.5) * 0.65;
+          float intensity = (core + halo) * vTwinkle * uNightGlow;
+          vec3 bulbCol = mix(vColor, vec3(1.0, 0.97, 0.88), core * 0.65);
+          gl_FragColor = vec4(bulbCol * intensity * 1.35, clamp(intensity, 0.0, 1.0));
+        }
+      `,
+    });
   }
 
   public update(
@@ -435,6 +497,11 @@ export class ProceduralAssetFactory {
     const duskGlow = nightGlowIntensity > 0.15 ? nightGlowIntensity * 1.25 : 0.0;
     this.mats.windowGlow.emissiveIntensity = duskGlow;
     this.mats.windowGlow.color.set(nightGlowIntensity > 0.4 ? '#EBC77A' : '#2F4352');
+
+    // Ambient Christmas fairy string lights appear ONLY once evening/night arrives (0 during day!)
+    const christmasGlow = twilight > 0.08 ? Math.min(1.0, (twilight - 0.08) / 0.55) : 0.0;
+    this.christmasLightsMat.uniforms.uTime.value = time;
+    this.christmasLightsMat.uniforms.uNightGlow.value = christmasGlow;
   }
 
   private createGableRoofGeometry(): THREE.BufferGeometry {
@@ -752,6 +819,179 @@ export class ProceduralAssetFactory {
     this.addMesh(parent, this.sharedBox, this.mats.plaster, mx, y, mz, isZ ? w * 0.78 : 0.028, 0.024, isZ ? 0.028 : w * 0.78, 0, 0, 0, false);
   }
 
+  // Merges static child meshes sharing the same material & shadow flags inside a single structure group.
+  // Cuts each building/bridge from ~45 draw calls down to ~5-6 draw calls so huge villages stay silky smooth!
+  private optimizeStaticGroup(group: THREE.Group): void {
+    interface Bucket {
+      mat: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      renderOrder: number;
+      meshes: THREE.Mesh[];
+    }
+    const buckets = new Map<string, Bucket>();
+
+    for (const child of group.children) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      if (child.userData.noMerge) continue;
+      const mat = child.material;
+      if (Array.isArray(mat) || mat === this.mats.bannerGold) continue;
+
+      const key = `${mat.uuid}|${child.castShadow ? 1 : 0}|${child.receiveShadow ? 1 : 0}|${child.renderOrder}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = {
+          mat,
+          castShadow: child.castShadow,
+          receiveShadow: child.receiveShadow,
+          renderOrder: child.renderOrder,
+          meshes: [],
+        };
+        buckets.set(key, bucket);
+      }
+      bucket.meshes.push(child);
+    }
+
+    for (const bucket of buckets.values()) {
+      if (bucket.meshes.length < 2) continue;
+      const geos: THREE.BufferGeometry[] = [];
+      let canMerge = true;
+
+      for (const m of bucket.meshes) {
+        m.updateMatrix();
+        const src = m.geometry;
+        const g = src.index ? src.toNonIndexed() : src.clone();
+        // Normalize attribute set to (position, normal, uv) so mergeGeometries never fails
+        for (const attrName of Object.keys(g.attributes)) {
+          if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+            g.deleteAttribute(attrName);
+          }
+        }
+        if (!g.attributes.normal) {
+          g.computeVertexNormals();
+        }
+        if (!g.attributes.uv) {
+          const count = g.attributes.position.count;
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+        }
+        g.applyMatrix4(m.matrix);
+        geos.push(g);
+      }
+
+      if (!canMerge || geos.length === 0) {
+        geos.forEach((g) => g.dispose());
+        continue;
+      }
+
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+
+      for (const m of bucket.meshes) {
+        group.remove(m);
+        if (!this.sharedGeoSet.has(m.geometry)) {
+          m.geometry.dispose();
+        }
+      }
+
+      const mergedMesh = new THREE.Mesh(merged, bucket.mat);
+      mergedMesh.castShadow = bucket.castShadow;
+      mergedMesh.receiveShadow = bucket.receiveShadow;
+      mergedMesh.renderOrder = bucket.renderOrder;
+      mergedMesh.userData.ownedGeometry = true;
+      group.add(mergedMesh);
+    }
+  }
+
+  // Drapes warm multi-color ambient Christmas fairy string lights along cottage roof eaves & gables (night-only!)
+  private addChristmasStringLights(
+    parent: THREE.Group,
+    halfW: number,
+    halfD: number,
+    eaveY: number,
+    roofH: number,
+    ridgeFlip: boolean,
+    seed: number,
+    offsetZ = 0
+  ): void {
+    const palette: [number, number, number][] = [
+      [1.0, 0.85, 0.42], // warm golden fairy light
+      [1.0, 0.42, 0.46], // cozy holiday crimson
+      [0.45, 0.92, 0.58], // soft pine emerald
+      [0.52, 0.84, 1.0], // frost ice-blue
+      [1.0, 0.68, 0.34], // warm honey amber
+    ];
+
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const phases: number[] = [];
+    let bulbIdx = Math.floor(seed * 23);
+
+    const pushBulb = (x: number, y: number, z: number) => {
+      positions.push(x, y, z);
+      const c = palette[bulbIdx % palette.length];
+      colors.push(c[0], c[1], c[2]);
+      phases.push(((bulbIdx * 0.37 + seed * 7.1) % 1.0) + 0.1);
+      bulbIdx++;
+    };
+
+    const addSwag = (
+      x0: number,
+      y0: number,
+      z0: number,
+      x1: number,
+      y1: number,
+      z1: number,
+      count: number,
+      sag: number
+    ) => {
+      for (let i = 0; i <= count; i++) {
+        const t = i / count;
+        const drop = Math.sin(t * Math.PI) * sag;
+        pushBulb(
+          x0 + (x1 - x0) * t,
+          y0 + (y1 - y0) * t - drop,
+          z0 + (z1 - z0) * t
+        );
+      }
+    };
+
+    const ew = halfW + 0.03;
+    const ed = halfD + 0.03;
+    const ey = eaveY - 0.02;
+
+    // Front, back, left & right draped eave strings
+    addSwag(-ew, ey, ed + offsetZ, ew, ey, ed + offsetZ, 6, 0.075);
+    addSwag(-ew, ey, -ed + offsetZ, ew, ey, -ed + offsetZ, 6, 0.075);
+    addSwag(ew, ey, -ed + offsetZ, ew, ey, ed + offsetZ, 5, 0.065);
+    addSwag(-ew, ey, -ed + offsetZ, -ew, ey, ed + offsetZ, 5, 0.065);
+
+    // Gable roofline peak string framing the triangle eaves
+    const peakY = eaveY + roofH - 0.02;
+    if (ridgeFlip) {
+      addSwag(ew, ey, -ed + offsetZ, ew, peakY, offsetZ, 3, 0.03);
+      addSwag(ew, peakY, offsetZ, ew, ey, ed + offsetZ, 3, 0.03);
+      addSwag(-ew, ey, -ed + offsetZ, -ew, peakY, offsetZ, 3, 0.03);
+      addSwag(-ew, peakY, offsetZ, -ew, ey, ed + offsetZ, 3, 0.03);
+    } else {
+      addSwag(-ew, ey, ed + offsetZ, 0, peakY, ed + offsetZ, 3, 0.03);
+      addSwag(0, peakY, ed + offsetZ, ew, ey, ed + offsetZ, 3, 0.03);
+      addSwag(-ew, ey, -ed + offsetZ, 0, peakY, -ed + offsetZ, 3, 0.03);
+      addSwag(0, peakY, -ed + offsetZ, ew, ey, -ed + offsetZ, 3, 0.03);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('aPhase', new THREE.Float32BufferAttribute(phases, 1));
+
+    const pts = new THREE.Points(geo, this.christmasLightsMat);
+    pts.renderOrder = 4;
+    pts.userData.ownedGeometry = true;
+    pts.userData.noMerge = true;
+    parent.add(pts);
+  }
+
   // ==================== BUILDINGS (TIERS 1-4 + EMERGENT CHURCH & WINDMILL) ====================
 
   public createBuildingMesh(desc: BuildingDescriptor): THREE.Group {
@@ -779,6 +1019,7 @@ export class ProceduralAssetFactory {
       this.buildPalacePiece(group, desc);
     }
 
+    this.optimizeStaticGroup(group);
     return group;
   }
 
@@ -830,6 +1071,11 @@ export class ProceduralAssetFactory {
 
     this.addMesh(group, this.sharedCyl, this.mats.cedar, -0.38, deckY + 0.16, 0.58, 0.11, 0.26, 0.11);
     this.addMesh(group, this.sharedBox, this.mats.driftwood, -0.2, deckY + 0.15, 0.64, 0.2, 0.2, 0.2);
+
+    // ~42% of cozy harbor cottages wear festive night-only Christmas string lights along the eaves
+    if (desc.seed < 0.42) {
+      this.addChristmasStringLights(group, 0.63, 0.58, deckY + bodyH + 0.02, 0.68, false, desc.seed, -0.05);
+    }
   }
 
   private buildVillageChurch(group: THREE.Group, desc: BuildingDescriptor): void {
@@ -1049,6 +1295,11 @@ export class ProceduralAssetFactory {
     if (desc.hasSign) {
       this.addMesh(group, this.sharedBox, this.mats.timber, jw * 0.38, f1H + 0.14, jd * 0.5 + 0.22, 0.045, 0.045, 0.38);
       this.addMesh(group, this.sharedCyl, this.mats.goldMetal, jw * 0.38, f1H - 0.04, jd * 0.5 + 0.30, 0.15, 0.04, 0.15, Math.PI / 2, 0, 0);
+    }
+
+    // ~46% of village cottages & taverns twinkle with ambient Christmas fairy lights at night!
+    if (desc.seed < 0.46 || desc.kind === 'tudor_tavern') {
+      this.addChristmasStringLights(group, roofW * 0.5, roofD * 0.5, roofY + 0.02, roofH, ridgeFlip, desc.seed);
     }
   }
 
@@ -1312,6 +1563,7 @@ export class ProceduralAssetFactory {
       }
     }
 
+    this.optimizeStaticGroup(group);
     return group;
   }
 
@@ -1344,6 +1596,7 @@ export class ProceduralAssetFactory {
     this.addMesh(group, this.sharedCyl, this.mats.timber, 0.36, 0.44, len * 0.8, 0.036, 0.82, 0.036);
     this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.36, 0.84, len * 0.8, 0.1, 0.13, 0.1, 0, 0, 0, false);
 
+    this.optimizeStaticGroup(group);
     return group;
   }
 
@@ -1420,6 +1673,7 @@ export class ProceduralAssetFactory {
     this.addMesh(group, this.sharedDodeca, this.mats.rockMat, 0.46 * s, 0.16 * s, 0.26 * s, 0.36 * s, 0.24 * s, 0.32 * s, 0.5, 1.2, 0);
     this.addMesh(group, this.sharedDodeca, this.mats.rockMat, -0.38 * s, 0.15 * s, -0.22 * s, 0.28 * s, 0.2 * s, 0.26 * s, 0.1, 2.4, 0.2);
 
+    this.optimizeStaticGroup(group);
     return group;
   }
 
@@ -1464,6 +1718,15 @@ export class ProceduralAssetFactory {
       this.addMesh(group, this.sharedDodeca, this.mats.flowerLilac, 0.02, 0.38, 0.24, 0.085, 0.075, 0.085, 0, 0, 0, false);
     }
 
+    if (desc.kind === 'gazebo') {
+      // Mark single-mesh custom geometries as owned so they dispose cleanly on removal
+      for (const c of group.children) {
+        if (c instanceof THREE.Mesh && !this.sharedGeoSet.has(c.geometry)) {
+          c.userData.ownedGeometry = true;
+        }
+      }
+    }
+    this.optimizeStaticGroup(group);
     return group;
   }
 
@@ -1478,6 +1741,7 @@ export class ProceduralAssetFactory {
     this.broadleafCloudGeos.forEach((g) => g.dispose());
     this.pineCloudGeos.forEach((g) => g.dispose());
     this.bushCloudGeo.dispose();
+    this.christmasLightsMat.dispose();
     this.mats.dispose();
   }
 }

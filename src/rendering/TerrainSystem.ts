@@ -4,10 +4,13 @@ import { CellContent } from '../core/types';
 import { clamp, fbm2D, hash2D, smoothstep } from '../core/noise';
 import { PainterlyTextureLibrary } from './PainterlyTextures';
 
-const TERRAIN_SEGMENTS = 128; // 129x129 smooth terrain mesh
-const MAX_GRASS_INSTANCES = 36000; // Full lush carpet of vertical painted grass strokes across every hill!
-const MAX_REED_INSTANCES = 2600;
-const MAX_FLOWER_INSTANCES = 2400;
+const TERRAIN_SEGMENTS = 112; // Smooth organic heightfield with 24% fewer vertices for snappy FPS
+const MAX_GRASS_DESKTOP = 25000;
+const MAX_GRASS_MOBILE = 15000;
+const MAX_REED_DESKTOP = 2100;
+const MAX_REED_MOBILE = 1300;
+const MAX_FLOWER_DESKTOP = 2000;
+const MAX_FLOWER_MOBILE = 1200;
 
 // Rich sunlit Studio Ghibli meadow & shoreline palette (crisp value separation, warm sandy shoals!)
 const COL_MEADOW_LIGHT = new THREE.Color('#A6CF54'); // sunlit golden-chartreuse meadow
@@ -19,6 +22,15 @@ const COL_SEABED = new THREE.Color('#D5BA8C');       // warm golden sandy seabed
 const COL_COBBLE = new THREE.Color('#9CA2AC');       // weathered village cobblestone
 const COL_CLIFF = new THREE.Color('#838B94');        // weathered slate-limestone cliff
 const COL_CLIFF_MOSS = new THREE.Color('#668F4A');   // mossy ledge grass
+
+const FLOWER_PALETTE = [
+  new THREE.Color('#FAF6E8'), // matte white daisy
+  new THREE.Color('#F0D46E'), // sunlit buttercup
+  new THREE.Color('#C3A8DC'), // pastel lavender
+  new THREE.Color('#DDA0B2'), // soft blossom clover
+];
+const REED_COL_A = new THREE.Color('#7EA45A');
+const REED_COL_B = new THREE.Color('#9EB266');
 
 const _tmpCol = new THREE.Color();
 const _tmpCol2 = new THREE.Color();
@@ -41,6 +53,11 @@ export class TerrainSystem {
   private reedMat: THREE.MeshLambertMaterial;
   private flowerMat: THREE.MeshLambertMaterial;
 
+  private maxGrassInstances: number;
+  private maxReedInstances: number;
+  private maxFlowerInstances: number;
+  private tuftsPerCell: number;
+
   private sharedUniforms = {
     uTime: { value: 0 },
     uCursorPos: { value: new THREE.Vector3(0, -100, 0) },
@@ -53,8 +70,12 @@ export class TerrainSystem {
     uSunTintDay: { value: new THREE.Color('#FFF5DC') },
   };
 
-  constructor(textures: PainterlyTextureLibrary) {
-    // 1. High-resolution smooth heightfield terrain mesh with custom Studio Ghibli wrapped gouache lighting!
+  constructor(textures: PainterlyTextureLibrary, isTouchDevice = false) {
+    this.maxGrassInstances = isTouchDevice ? MAX_GRASS_MOBILE : MAX_GRASS_DESKTOP;
+    this.maxReedInstances = isTouchDevice ? MAX_REED_MOBILE : MAX_REED_DESKTOP;
+    this.maxFlowerInstances = isTouchDevice ? MAX_FLOWER_MOBILE : MAX_FLOWER_DESKTOP;
+    this.tuftsPerCell = isTouchDevice ? 14 : 18;
+    // 1. Smooth heightfield terrain mesh with custom Studio Ghibli wrapped gouache lighting!
     this.terrainGeo = new THREE.PlaneGeometry(
       WORLD_EXTENT,
       WORLD_EXTENT,
@@ -253,7 +274,7 @@ export class TerrainSystem {
       );
     };
 
-    this.grassMesh = new THREE.InstancedMesh(grassGeo, this.grassMat, MAX_GRASS_INSTANCES);
+    this.grassMesh = new THREE.InstancedMesh(grassGeo, this.grassMat, this.maxGrassInstances);
     this.grassMesh.count = 0;
     this.grassMesh.receiveShadow = true;
     this.grassMesh.castShadow = false;
@@ -302,7 +323,7 @@ export class TerrainSystem {
       );
     };
 
-    this.reedMesh = new THREE.InstancedMesh(reedGeo, this.reedMat, MAX_REED_INSTANCES);
+    this.reedMesh = new THREE.InstancedMesh(reedGeo, this.reedMat, this.maxReedInstances);
     this.reedMesh.count = 0;
     this.reedMesh.receiveShadow = true;
     this.reedMesh.castShadow = false;
@@ -331,7 +352,7 @@ export class TerrainSystem {
       );
     };
 
-    this.flowerMesh = new THREE.InstancedMesh(flowerGeo, this.flowerMat, MAX_FLOWER_INSTANCES);
+    this.flowerMesh = new THREE.InstancedMesh(flowerGeo, this.flowerMat, this.maxFlowerInstances);
     this.flowerMesh.count = 0;
     this.flowerMesh.receiveShadow = true;
     this.flowerMesh.frustumCulled = false;
@@ -547,18 +568,7 @@ export class TerrainSystem {
     let gCount = 0;
     let rCount = 0;
     let fCount = 0;
-    const flowerPalette = [
-      new THREE.Color('#FAF6E8'), // matte white daisy
-      new THREE.Color('#F0D46E'), // sunlit buttercup
-      new THREE.Color('#C3A8DC'), // pastel lavender
-      new THREE.Color('#DDA0B2'), // soft blossom clover
-    ];
-
-    const reedColA = new THREE.Color('#7EA45A');
-    const reedColB = new THREE.Color('#9EB266');
-
-    // Dense painterly grass carpet: 22 tufts per green cell -> 30k-36k blades covering 100% of hills!
-    const tuftsPerCell = 22;
+    const tuftsPerCell = this.tuftsPerCell;
 
     for (let gz = 0; gz < world.size; gz++) {
       for (let gx = 0; gx < world.size; gx++) {
@@ -569,9 +579,9 @@ export class TerrainSystem {
         const isRoad = content === CellContent.Road;
 
         // Coastal shoreline reeds along gentle beaches (0.06 <= h <= 0.42)
-        if (!isBuilding && !isRoad && elev >= -0.1 && elev <= 0.65 && rCount < MAX_REED_INSTANCES) {
+        if (!isBuilding && !isRoad && elev >= -0.1 && elev <= 0.65 && rCount < this.maxReedInstances) {
           for (let rk = 0; rk < 4; rk++) {
-            if (rCount >= MAX_REED_INSTANCES) break;
+            if (rCount >= this.maxReedInstances) break;
             const r1 = hash2D(gx * 43 + rk, gz * 23 + rk * 5, world.seed + 91);
             const r2 = hash2D(gx * 29 + rk * 3, gz * 37 + rk, world.seed + 107);
             const wx = (gx + r1) * world.cellSize - HALF_WORLD;
@@ -588,7 +598,7 @@ export class TerrainSystem {
             _scale.set(rs, rs * (0.85 + r1 * 0.4), rs);
             _mat4.compose(_pos, _quat, _scale);
             this.reedMesh.setMatrixAt(rCount, _mat4);
-            _tmpCol.copy(reedColA).lerp(reedColB, r2);
+            _tmpCol.copy(REED_COL_A).lerp(REED_COL_B, r2);
             this.reedMesh.setColorAt(rCount, _tmpCol);
             rCount++;
           }
@@ -607,11 +617,11 @@ export class TerrainSystem {
           content === CellContent.TreeForest ||
           content === CellContent.TreePine ||
           content === CellContent.TreePink
-            ? 14
+            ? Math.min(12, tuftsPerCell)
             : tuftsPerCell;
 
         for (let k = 0; k < localTufts; k++) {
-          if (gCount >= MAX_GRASS_INSTANCES) break;
+          if (gCount >= this.maxGrassInstances) break;
 
           const r1 = hash2D(gx * 31 + k, gz * 17 + k * 3, world.seed + 11);
           const r2 = hash2D(gx * 19 + k * 7, gz * 29 + k, world.seed + 23);
@@ -643,13 +653,13 @@ export class TerrainSystem {
           gCount++;
 
           const flowerChance = content === CellContent.PropFlowers ? 0.55 : 0.032;
-          if (fCount < MAX_FLOWER_INSTANCES && r1 * r2 < flowerChance) {
+          if (fCount < this.maxFlowerInstances && r1 * r2 < flowerChance) {
             const fs = content === CellContent.PropFlowers ? 1.05 + r2 * 0.45 : 0.72 + r2 * 0.5;
             _pos.set(wx, h - 0.01, wz);
             _scale.set(fs, fs, fs);
             _mat4.compose(_pos, _quat, _scale);
             this.flowerMesh.setMatrixAt(fCount, _mat4);
-            const fCol = flowerPalette[Math.floor((r1 + r2) * 20) % flowerPalette.length];
+            const fCol = FLOWER_PALETTE[Math.floor((r1 + r2) * 20) % FLOWER_PALETTE.length];
             this.flowerMesh.setColorAt(fCount, fCol);
             fCount++;
           }

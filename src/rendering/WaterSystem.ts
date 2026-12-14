@@ -4,6 +4,14 @@ import { WORLD_EXTENT, WorldState } from '../core/WorldState';
 const SDF_TEX_SIZE = 160;
 const MAX_RIPPLES = 8;
 
+// Pre-allocated color constants so WaterSystem.update() creates zero GC objects per frame
+const COL_SUNSET_DEEP = new THREE.Color('#4B859D');
+const COL_SUNSET_MID = new THREE.Color('#80B5BE');
+const COL_SUNSET_SHALLOW = new THREE.Color('#D4DFCA');
+const COL_NIGHT_DEEP = new THREE.Color('#152E4A');
+const COL_NIGHT_MID = new THREE.Color('#234668');
+const COL_NIGHT_SHALLOW = new THREE.Color('#39677E');
+
 interface SplashRipple {
   x: number;
   z: number;
@@ -156,6 +164,25 @@ export class WaterSystem {
           return dotMask * twinkle;
         }
 
+        // Delicate twinkling star reflections gently rippling across the dark night sea
+        vec3 nightStarReflection(vec2 wp, float t, float w1, float w2) {
+          vec2 rippleUv = wp * 0.34 + vec2((w1 - 0.5) * 0.24, (w2 - 0.5) * 0.14);
+          vec2 cellId = floor(rippleUv);
+          vec2 cellF = fract(rippleUv) - 0.5;
+          float rnd = hash21(cellId + vec2(11.3, 47.9));
+          vec2 jitter = (vec2(hash21(cellId + 5.7), hash21(cellId + 19.3)) - 0.5) * 0.62;
+          vec2 diff = cellF - jitter;
+          // Stretch slightly horizontally as water ripples elongate reflected starlight
+          float d = length(vec2(diff.x * 0.68, diff.y * 1.65));
+          float core = smoothstep(0.068, 0.008, d) * step(0.56, rnd);
+          float softHalo = smoothstep(0.16, 0.02, d) * step(0.76, rnd) * 0.32;
+          float twinkle = 0.45 + 0.55 * sin(t * (1.7 + rnd * 2.3) + rnd * 41.0);
+          float waveShimmer = 0.65 + 0.35 * sin(wp.x * 2.6 + wp.y * 3.1 + t * 2.4);
+          // Subtle warm-white and cool-ice star hues
+          vec3 starHue = mix(vec3(0.78, 0.89, 1.0), vec3(1.0, 0.94, 0.80), hash21(cellId + 29.1));
+          return starHue * (core + softHalo) * twinkle * waveShimmer;
+        }
+
         void main() {
           vec2 worldUv = (vWorldPos.xz / uWorldExtent) + 0.5;
           float insideBounds = step(0.0, worldUv.x) * step(worldUv.x, 1.0)
@@ -207,10 +234,14 @@ export class WaterSystem {
             col = mix(col, reflSample, reflFactor);
           }
 
-          // Gentle sunlit specular shimmer
+          // Gentle sunlit specular shimmer + silver-blue moonlight path at night
           vec3 halfV = normalize(uSunDir + viewDir);
           float spec = pow(max(dot(rippleN, halfV), 0.0), 56.0);
-          col += mix(vec3(0.88, 0.98, 1.0), vec3(1.0, 0.78, 0.48), uSunWarmth) * spec * (0.14 + 0.30 * uSunWarmth);
+          col += mix(vec3(0.88, 0.98, 1.0), vec3(1.0, 0.78, 0.48), uSunWarmth) * spec * (0.14 + 0.30 * uSunWarmth) * (1.0 - uTwilight * 0.65);
+          if (uTwilight > 0.05) {
+            float moonSpec = pow(max(dot(rippleN, halfV), 0.0), 34.0);
+            col += vec3(0.72, 0.86, 1.0) * moonSpec * uTwilight * 0.36;
+          }
 
           // Crisp thin animated white shoreline surf lines driven by shoreDist
           float curl = (fbm(vWorldPos.xz * 0.85 + vec2(uTime * 0.20, -uTime * 0.16)) - 0.5) * 0.045;
@@ -238,14 +269,22 @@ export class WaterSystem {
             }
           }
           totalFoam = clamp(totalFoam + splashFoam * 0.78, 0.0, 0.92);
-          col = mix(col, uFoamColor, totalFoam);
+          vec3 foamCol = mix(uFoamColor, vec3(0.54, 0.68, 0.82), uTwilight * 0.52);
+          col = mix(col, foamCol, totalFoam);
 
-          // Crisp twinkling sunlit water sparkles
+          // Crisp twinkling sunlit water sparkles in day + subtle rippling star reflections at night!
           float glint1 = starGlints(vWorldPos.xz, uTime);
           float glint2 = starGlints(vWorldPos.xz * 1.52 + vec2(31.7, -19.3), uTime * 1.18);
           float glints = clamp((glint1 + glint2 * 0.7) * (1.0 - totalFoam * 0.85), 0.0, 1.0);
           glints *= (1.0 - smoothstep(75.0, 180.0, vCamDist));
-          col = mix(col, uGlintColor, glints * (0.82 - uTwilight * 0.35));
+          col = mix(col, uGlintColor, glints * (0.82 * (1.0 - uTwilight * 0.65)));
+
+          if (uTwilight > 0.12) {
+            float nightFactor = smoothstep(0.12, 0.78, uTwilight) * (1.0 - totalFoam * 0.9) * (1.0 - smoothstep(85.0, 210.0, vCamDist));
+            vec3 starsA = nightStarReflection(vWorldPos.xz, uTime, w1, w2);
+            vec3 starsB = nightStarReflection(vWorldPos.xz * 1.75 + vec2(23.1, -17.4), uTime * 1.25, w2, w1) * 0.65;
+            col += (starsA + starsB) * nightFactor * 0.72;
+          }
 
           // Genuinely translucent shallow water so submerged warm golden sandbars show through clearly!
           float alpha = mix(0.28, 0.95, smoothstep(0.008, 0.46, waterDepth));
@@ -328,14 +367,14 @@ export class WaterSystem {
     shallow.set('#98DFDC');
 
     if (sunWarmth > 0.01) {
-      deep.lerp(new THREE.Color('#4B859D'), sunWarmth * 0.55);
-      mid.lerp(new THREE.Color('#80B5BE'), sunWarmth * 0.48);
-      shallow.lerp(new THREE.Color('#D4DFCA'), sunWarmth * 0.44);
+      deep.lerp(COL_SUNSET_DEEP, sunWarmth * 0.55);
+      mid.lerp(COL_SUNSET_MID, sunWarmth * 0.48);
+      shallow.lerp(COL_SUNSET_SHALLOW, sunWarmth * 0.44);
     }
     if (twilight > 0.01) {
-      deep.lerp(new THREE.Color('#284B6B'), twilight * 0.72);
-      mid.lerp(new THREE.Color('#3B698A'), twilight * 0.68);
-      shallow.lerp(new THREE.Color('#5A8C9C'), twilight * 0.62);
+      deep.lerp(COL_NIGHT_DEEP, twilight * 0.84);
+      mid.lerp(COL_NIGHT_MID, twilight * 0.80);
+      shallow.lerp(COL_NIGHT_SHALLOW, twilight * 0.74);
     }
   }
 

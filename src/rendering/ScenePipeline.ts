@@ -25,6 +25,7 @@ import { AudioEngine } from '../audio/AudioEngine';
 export interface SceneCallbacks {
   onHistoryChange: (canUndo: boolean, canRedo: boolean) => void;
   onTimeChange: (timeOfDay: number, preset: TimePreset) => void;
+  onLoadProgress?: (progress: number, stage: string, ready: boolean) => void;
 }
 
 const TIME_PRESETS: Record<TimePreset, number> = {
@@ -33,6 +34,43 @@ const TIME_PRESETS: Record<TimePreset, number> = {
   sunset: 0.74,
   twilight: 0.94,
 };
+
+// Pre-allocated lighting colors so applyLighting() performs zero per-frame allocations
+const COL_MORNING_KEY = new THREE.Color('#FFEAD0');
+const COL_MORNING_SKY = new THREE.Color('#B4E2FA');
+const COL_MORNING_GROUND = new THREE.Color('#7B9B70');
+const COL_MORNING_FOG = new THREE.Color('#B0DCE5');
+const COL_SUNSET_KEY = new THREE.Color('#FBB96E');
+const COL_SUNSET_SKY = new THREE.Color('#DFB69C');
+const COL_SUNSET_GROUND = new THREE.Color('#6F667A');
+const COL_SUNSET_FOG = new THREE.Color('#E8C4A0');
+const COL_NIGHT_KEY = new THREE.Color('#9ABCEB');
+const COL_NIGHT_SKY = new THREE.Color('#2A4168');
+const COL_NIGHT_GROUND = new THREE.Color('#1E2D47');
+const COL_NIGHT_FOG = new THREE.Color('#1A2E4B');
+
+// Maps the user's real local/country clock smoothly onto Vino's CraftLand solar timeline (0.14..0.95)
+export function getLocalTimeOfDay(date = new Date()): number {
+  const hour = date.getHours() + date.getMinutes() / 60;
+  if (hour >= 5.5 && hour < 9.5) {
+    // Dawn -> Morning (0.17 -> 0.34)
+    return 0.17 + ((hour - 5.5) / 4.0) * 0.17;
+  }
+  if (hour >= 9.5 && hour < 16.5) {
+    // Late morning -> Bright afternoon (0.34 -> 0.58)
+    return 0.34 + ((hour - 9.5) / 7.0) * 0.24;
+  }
+  if (hour >= 16.5 && hour < 19.5) {
+    // Golden hour -> Sunset (0.58 -> 0.78)
+    return 0.58 + ((hour - 16.5) / 3.0) * 0.20;
+  }
+  if (hour >= 19.5 && hour < 21.2) {
+    // Dusk -> Starry Night (0.78 -> 0.94)
+    return 0.78 + ((hour - 19.5) / 1.7) * 0.16;
+  }
+  // Starry Night (21:12 -> 05:30)
+  return 0.94;
+}
 
 function detectSoftwareGl(): boolean {
   try {
@@ -86,16 +124,19 @@ export class ScenePipeline {
 
   private propsRoot = new THREE.Group();
   private activeMeshes = new Map<string, { mesh: THREE.Object3D; gx: number; gz: number }>();
+  private starfield: THREE.Points | null = null;
+  private starfieldMat: THREE.ShaderMaterial | null = null;
+  private loadFallbackTimer = 0;
 
-  // Intimate close-up harbor neighborhood framing (24° telephoto FOV, zoomed 2.5x closer; scroll/pinch out to see whole island!)
-  private camTarget = new THREE.Vector3(-0.6, 0.55, 1.35);
-  private camTargetGoal = new THREE.Vector3(-0.6, 0.55, 1.35);
+  // Scenic wide island overview on load (users can smoothly zoom in as close as 8.5!)
+  private camTarget = new THREE.Vector3(0, 0.5, 0.35);
+  private camTargetGoal = new THREE.Vector3(0, 0.5, 0.35);
   private camYaw = Math.PI * 0.24;
   private camYawGoal = Math.PI * 0.24;
-  private camPitch = THREE.MathUtils.degToRad(34);
-  private camPitchGoal = THREE.MathUtils.degToRad(34);
-  private camDist = 17.5;
-  private camDistGoal = 17.5;
+  private camPitch = THREE.MathUtils.degToRad(36);
+  private camPitchGoal = THREE.MathUtils.degToRad(36);
+  private camDist = 36;
+  private camDistGoal = 36;
   private isTouchDevice = false;
 
   private interactionMode: InteractionMode = 'paint';
@@ -207,16 +248,16 @@ export class ScenePipeline {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    // Slightly pull back initial distance on narrow portrait phones so the harbor village frames comfortably
+    // Frame the full island comfortably on both widescreen desktops and portrait phones (never loaded zoomed in!)
     if (w < h) {
-      this.camDist = 24.5;
-      this.camDistGoal = 24.5;
+      this.camDist = 46;
+      this.camDistGoal = 46;
     }
     this.camera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
     this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
 
     if (!this.isSoftwareGl) {
-      const reflRes = this.isTouchDevice ? 512 : 768;
+      const reflRes = this.isTouchDevice ? 384 : 512;
       this.reflectTarget = new THREE.WebGLRenderTarget(reflRes, reflRes, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
@@ -232,7 +273,7 @@ export class ScenePipeline {
     this.keyLight = new THREE.DirectionalLight('#FFF3D6', 1.65);
     this.keyLight.position.set(34, 42, 24);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    const shadowRes = this.isTouchDevice ? 1024 : 2048;
+    const shadowRes = this.isTouchDevice ? 1024 : 1536;
     this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.keyLight.shadow.camera.near = 6;
     this.keyLight.shadow.camera.far = 145;
@@ -245,12 +286,16 @@ export class ScenePipeline {
     this.keyLight.shadow.normalBias = 0.022;
     this.scene.add(this.keyLight);
 
+    // Report early boot milestone for the interactive loading screen
+    this.callbacks.onLoadProgress?.(18, 'Sculpting coastlines & meadows…', false);
+
     // Initialize subsystems
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createPainterlyTextures(maxAniso);
     this.initPainterlyPostProcess(w, h);
+    this.initNightStarfield();
     this.world = new WorldState();
-    this.terrain = new TerrainSystem(this.textures);
+    this.terrain = new TerrainSystem(this.textures, this.isTouchDevice);
     this.water = new WaterSystem();
     if (this.reflectTarget) {
       this.water.setReflectionTexture(this.reflectTarget.texture);
@@ -259,7 +304,24 @@ export class ScenePipeline {
     this.factory = new ProceduralAssetFactory(this.textures);
     this.springs = new SpringAnimator();
     this.particles = new ParticleSystem(this.textures);
-    this.agents = new AgentsEngine();
+
+    let readyDispatched = false;
+    const finishLoading = (stage: string) => {
+      if (readyDispatched || this.disposed) return;
+      readyDispatched = true;
+      window.clearTimeout(this.loadFallbackTimer);
+      this.callbacks.onLoadProgress?.(100, stage, true);
+    };
+
+    this.agents = new AgentsEngine((loaded, total, stage) => {
+      if (this.disposed) return;
+      const pct = Math.min(98, 56 + Math.round((loaded / total) * 42));
+      if (loaded >= total) {
+        finishLoading('Your island realm is ready!');
+      } else {
+        this.callbacks.onLoadProgress?.(pct, stage, false);
+      }
+    });
     this.audio = new AudioEngine();
 
     this.scene.add(this.terrain.group);
@@ -269,14 +331,16 @@ export class ScenePipeline {
     this.scene.add(this.agents.group);
     this.scene.add(this.cursor.group);
 
+    // Restore saved island layout if present, while ALWAYS syncing village time to user's real local/country time!
     const restored = this.world.loadFromLocalStorage();
-    if (restored.loaded) {
-      this.timeOfDay = restored.timeOfDay;
-      this.timeOfDayGoal = restored.timeOfDay;
-    } else {
+    if (!restored.loaded) {
       this.world.loadStarterIsland();
     }
+    const localTime = getLocalTimeOfDay();
+    this.timeOfDay = localTime;
+    this.timeOfDayGoal = localTime;
 
+    this.callbacks.onLoadProgress?.(42, 'Raising cottages, bridges & castle towers…', false);
     this.rebuildWorldVisuals(false);
     this.applyLighting(this.timeOfDay);
     this.updateCameraTransform();
@@ -284,12 +348,91 @@ export class ScenePipeline {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+    this.callbacks.onLoadProgress?.(56, 'Loading villagers, boats & wildlife…', false);
+
+    // Guarantee users enter smoothly even on slow connections while heavier GLB rigs finish streaming in background
+    this.loadFallbackTimer = window.setTimeout(() => {
+      finishLoading('Opening your island playground…');
+    }, 3800);
 
     this.attachEvents();
     this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
     this.callbacks.onTimeChange(this.timeOfDay, this.getNearestTimePreset(this.timeOfDay));
 
     this.tick();
+  }
+
+  private initNightStarfield(): void {
+    const count = 420;
+    const positions = new Float32Array(count * 3);
+    const phases = new Float32Array(count);
+    const sizes = new Float32Array(count);
+    const colors = new Float32Array(count * 3);
+
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = 0.12 + Math.random() * (Math.PI * 0.42);
+      const r = 195 + Math.random() * 35;
+      positions[i * 3 + 0] = Math.cos(theta) * Math.cos(phi) * r;
+      positions[i * 3 + 1] = Math.sin(phi) * r + 10;
+      positions[i * 3 + 2] = Math.sin(theta) * Math.cos(phi) * r;
+      phases[i] = Math.random() * 10.0;
+      sizes[i] = 1.6 + Math.pow(Math.random(), 2.2) * 3.0;
+      const warm = Math.random();
+      colors[i * 3 + 0] = THREE.MathUtils.lerp(0.80, 1.0, warm);
+      colors[i * 3 + 1] = THREE.MathUtils.lerp(0.88, 0.95, warm);
+      colors[i * 3 + 2] = THREE.MathUtils.lerp(1.0, 0.82, warm);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+
+    this.starfieldMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aPhase;
+        attribute float aSize;
+        attribute vec3 aColor;
+        uniform float uTime;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          vColor = aColor;
+          vTwinkle = 0.55 + 0.45 * sin(uTime * (1.4 + mod(aPhase, 1.8)) + aPhase * 6.283);
+          gl_PointSize = uOpacity > 0.01 ? aSize * (0.85 + 0.3 * vTwinkle) : 0.0;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          if (uOpacity <= 0.01) discard;
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float r2 = dot(c, c);
+          if (r2 > 0.25) discard;
+          float a = exp(-r2 * 26.0) * vTwinkle * uOpacity;
+          gl_FragColor = vec4(vColor, a);
+        }
+      `,
+    });
+
+    this.starfield = new THREE.Points(geo, this.starfieldMat);
+    this.starfield.frustumCulled = false;
+    this.starfield.visible = false;
+    this.scene.add(this.starfield);
   }
 
   public setToolSelection(sel: ToolSelection): void {
@@ -314,6 +457,14 @@ export class ScenePipeline {
 
   public setTimeOfDayContinuous(t: number): void {
     this.timeOfDayGoal = clamp(t, 0.05, 0.98);
+    this.callbacks.onTimeChange(this.timeOfDayGoal, this.getNearestTimePreset(this.timeOfDayGoal));
+  }
+
+  public syncToLocalTime(): void {
+    const localTime = getLocalTimeOfDay();
+    this.timeOfDayGoal = localTime;
+    this.audio.unlock();
+    this.audio.playFoley('ui');
     this.callbacks.onTimeChange(this.timeOfDayGoal, this.getNearestTimePreset(this.timeOfDayGoal));
   }
 
@@ -347,18 +498,21 @@ export class ScenePipeline {
   public loadPreset(kind: 'starter' | 'kingdom' | 'ocean'): void {
     this.audio.unlock();
     this.audio.playFoley('splash');
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const portrait = w < h;
     if (kind === 'ocean') {
       this.world.clearToOcean();
-      this.camDistGoal = 24;
+      this.camDistGoal = portrait ? 44 : 36;
       this.camTargetGoal.set(0, 0.4, 0);
     } else if (kind === 'kingdom') {
       this.world.loadGrandKingdomPreset();
-      this.camDistGoal = 25;
-      this.camTargetGoal.set(-2.2, 0.9, -0.4);
+      this.camDistGoal = portrait ? 50 : 40;
+      this.camTargetGoal.set(-1.2, 0.7, -0.2);
     } else {
       this.world.loadStarterIsland();
-      this.camDistGoal = 17.5;
-      this.camTargetGoal.set(-0.6, 0.55, 1.35);
+      this.camDistGoal = portrait ? 46 : 36;
+      this.camTargetGoal.set(0, 0.5, 0.35);
     }
     this.clearAllPropMeshes();
     this.rebuildWorldVisuals(true);
@@ -404,10 +558,10 @@ export class ScenePipeline {
   public resetCameraView(): void {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    this.camTargetGoal.set(-0.6, 0.55, 1.35);
+    this.camTargetGoal.set(0, 0.5, 0.35);
     this.camYawGoal = Math.PI * 0.24;
-    this.camPitchGoal = THREE.MathUtils.degToRad(34);
-    this.camDistGoal = w < h ? 24.5 : 17.5;
+    this.camPitchGoal = THREE.MathUtils.degToRad(36);
+    this.camDistGoal = w < h ? 46 : 36;
   }
 
   public exportWorldJson(): string {
@@ -566,10 +720,19 @@ export class ScenePipeline {
 
     const prevWaterVis = this.water.mesh.visible;
     const prevCursorVis = this.cursor.group.visible;
+    const prevGrassVis = this.terrain.grassMesh.visible;
+    const prevReedVis = this.terrain.reedMesh.visible;
+    const prevFlowerVis = this.terrain.flowerMesh.visible;
+    const prevParticlesVis = this.particles.points.visible;
     const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
 
+    // Skip instanced grass/reeds/flowers/particles during wavy water reflection pass to halve GPU vertex load!
     this.water.mesh.visible = false;
     this.cursor.group.visible = false;
+    this.terrain.grassMesh.visible = false;
+    this.terrain.reedMesh.visible = false;
+    this.terrain.flowerMesh.visible = false;
+    this.particles.points.visible = false;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.clippingPlanes = [this.reflectClipPlane];
 
@@ -582,11 +745,24 @@ export class ScenePipeline {
     this.renderer.shadowMap.autoUpdate = prevShadowAuto;
     this.water.mesh.visible = prevWaterVis;
     this.cursor.group.visible = prevCursorVis;
+    this.terrain.grassMesh.visible = prevGrassVis;
+    this.terrain.reedMesh.visible = prevReedVis;
+    this.terrain.flowerMesh.visible = prevFlowerVis;
+    this.particles.points.visible = prevParticlesVis;
+  }
+
+  private disposeOwnedGeometries(obj: THREE.Object3D): void {
+    obj.traverse((child) => {
+      if (child.userData?.ownedGeometry && (child instanceof THREE.Mesh || child instanceof THREE.Points)) {
+        child.geometry.dispose();
+      }
+    });
   }
 
   private clearAllPropMeshes(): void {
     for (const entry of this.activeMeshes.values()) {
       this.propsRoot.remove(entry.mesh);
+      this.disposeOwnedGeometries(entry.mesh);
     }
     this.activeMeshes.clear();
     this.springs.clear();
@@ -644,6 +820,7 @@ export class ScenePipeline {
     for (const [id, entry] of this.activeMeshes.entries()) {
       if (!nextIds.has(id)) {
         this.propsRoot.remove(entry.mesh);
+        this.disposeOwnedGeometries(entry.mesh);
         this.springs.unregister(id);
         this.activeMeshes.delete(id);
       }
@@ -793,28 +970,28 @@ export class ScenePipeline {
     let hemiIntensity = 0.88;
 
     if (morning > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#FFEAD0'), morning);
-      this._skyColor.lerp(new THREE.Color('#B4E2FA'), morning);
-      this._groundColor.lerp(new THREE.Color('#7B9B70'), morning);
-      this._fogColor.lerp(new THREE.Color('#B0DCE5'), morning);
+      this._keyColor.lerp(COL_MORNING_KEY, morning);
+      this._skyColor.lerp(COL_MORNING_SKY, morning);
+      this._groundColor.lerp(COL_MORNING_GROUND, morning);
+      this._fogColor.lerp(COL_MORNING_FOG, morning);
       keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.52, morning);
       hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.92, morning);
     }
     if (sunWarmth > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#FBB96E'), sunWarmth);
-      this._skyColor.lerp(new THREE.Color('#DFB69C'), sunWarmth * 0.85);
-      this._groundColor.lerp(new THREE.Color('#6F667A'), sunWarmth * 0.65);
-      this._fogColor.lerp(new THREE.Color('#E8C4A0'), sunWarmth * 0.9);
+      this._keyColor.lerp(COL_SUNSET_KEY, sunWarmth);
+      this._skyColor.lerp(COL_SUNSET_SKY, sunWarmth * 0.85);
+      this._groundColor.lerp(COL_SUNSET_GROUND, sunWarmth * 0.65);
+      this._fogColor.lerp(COL_SUNSET_FOG, sunWarmth * 0.9);
       keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.72, sunWarmth);
       hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.78, sunWarmth);
     }
     if (twilight > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#98B7E8'), twilight);
-      this._skyColor.lerp(new THREE.Color('#3F5680'), twilight);
-      this._groundColor.lerp(new THREE.Color('#2E3E5A'), twilight);
-      this._fogColor.lerp(new THREE.Color('#374B70'), twilight);
-      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 0.85, twilight);
-      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.65, twilight);
+      this._keyColor.lerp(COL_NIGHT_KEY, twilight);
+      this._skyColor.lerp(COL_NIGHT_SKY, twilight);
+      this._groundColor.lerp(COL_NIGHT_GROUND, twilight);
+      this._fogColor.lerp(COL_NIGHT_FOG, twilight);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 0.78, twilight);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.58, twilight);
     }
 
     this.keyLight.color.copy(this._keyColor);
@@ -825,6 +1002,13 @@ export class ScenePipeline {
     this.fog.color.copy(this._fogColor);
     (this.scene.background as THREE.Color).copy(this._fogColor);
     this.terrain.setAtmosphere(this._fogColor, this._sunDir, sunWarmth, twilight);
+
+    if (this.starfield && this.starfieldMat) {
+      const starOpacity = twilight > 0.14 ? clamp((twilight - 0.14) / 0.6, 0, 1) : 0;
+      this.starfield.visible = starOpacity > 0.01;
+      this.starfieldMat.uniforms.uOpacity.value = starOpacity;
+      this.starfieldMat.uniforms.uTime.value = this.elapsedTime;
+    }
 
     return { sunWarmth, twilight, nightGlow };
   }
@@ -1331,7 +1515,7 @@ export class ScenePipeline {
     this.cursor.update(dt, this.elapsedTime, this.world);
     this.springs.update(dt, this.elapsedTime);
     this.particles.update(dt, this.elapsedTime, nightGlow);
-    this.agents.update(dt, this.elapsedTime, this.world);
+    this.agents.update(dt, this.elapsedTime, this.world, nightGlow);
 
     // Gently turn any emergent windmill sails in the sea breeze
     for (const entry of this.activeMeshes.values()) {
@@ -1348,8 +1532,8 @@ export class ScenePipeline {
       }
     }
 
-    // Update planar water mirror reflection every 2nd frame (3rd on touch devices) for crisp reflections at 60 FPS
-    const reflStep = this.isTouchDevice ? 3 : 2;
+    // Update planar water mirror reflection every 3rd frame (4th on touch devices) for smooth FPS in large villages
+    const reflStep = this.isTouchDevice ? 4 : 3;
     if (this.frameCounter % reflStep === 0) {
       this.renderReflectionPass();
     }
@@ -1368,7 +1552,9 @@ export class ScenePipeline {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    window.clearTimeout(this.loadFallbackTimer);
     this.cancelPendingTouchPaint();
+    this.clearAllPropMeshes();
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
@@ -1383,6 +1569,10 @@ export class ScenePipeline {
     window.removeEventListener('keyup', this.onKeyUp);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
 
+    if (this.starfield) {
+      this.starfield.geometry.dispose();
+    }
+    this.starfieldMat?.dispose();
     this.terrain.dispose();
     this.water.dispose();
     this.reflectTarget?.dispose();

@@ -90,6 +90,7 @@ interface VillagerAgent {
 interface SailboatAgent {
   group: THREE.Group;
   hullContainer: THREE.Group;
+  lanternGroup: THREE.Group;
   sailMesh: THREE.Mesh | null;
   wakeMesh: THREE.Mesh;
   wakeBaseScale: number;
@@ -197,9 +198,14 @@ export class AgentsEngine {
   private matHairBrown: THREE.MeshStandardMaterial;
   private matWoodProp: THREE.MeshStandardMaterial;
   private matBasket: THREE.MeshStandardMaterial;
+  private matLanternBulb: THREE.MeshBasicMaterial;
+  private matLanternHalo: THREE.SpriteMaterial;
+  private lanternHaloTex: THREE.CanvasTexture;
+  private sharedLanternBulbGeo = new THREE.SphereGeometry(0.055, 8, 8);
+  private sharedLanternPostGeo = new THREE.CylinderGeometry(0.016, 0.02, 0.28, 6);
   private tunicMats: THREE.MeshStandardMaterial[];
 
-  constructor() {
+  constructor(onAssetProgress?: (loaded: number, total: number, stage: string) => void) {
     this.matDeerCoat = new THREE.MeshStandardMaterial({ color: '#AD6B3B', roughness: 0.92 });
     this.matDeerBelly = new THREE.MeshStandardMaterial({ color: '#E8DAC2', roughness: 0.94 });
     this.matAntler = new THREE.MeshStandardMaterial({ color: '#533D2C', roughness: 0.94 });
@@ -230,6 +236,22 @@ export class AgentsEngine {
     this.matWoodProp = new THREE.MeshStandardMaterial({ color: '#6E4F37', roughness: 0.92 });
     this.matBasket = new THREE.MeshStandardMaterial({ color: '#B88D56', roughness: 0.92 });
 
+    // Shared warm lantern bulb & soft additive halo for night boat illumination (reflected in the sea!)
+    this.lanternHaloTex = this.createLanternGlowTexture();
+    this.matLanternBulb = new THREE.MeshBasicMaterial({
+      color: '#FFE79E',
+      transparent: true,
+      opacity: 0,
+    });
+    this.matLanternHalo = new THREE.SpriteMaterial({
+      map: this.lanternHaloTex,
+      color: '#FFCA6B',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
     this.tunicMats = [
       new THREE.MeshStandardMaterial({ color: '#A94F45', roughness: 0.92 }),
       new THREE.MeshStandardMaterial({ color: '#456E50', roughness: 0.92 }),
@@ -254,6 +276,8 @@ export class AgentsEngine {
       this.matHairBrown,
       this.matWoodProp,
       this.matBasket,
+      this.matLanternBulb,
+      this.matLanternHalo,
       ...this.tunicMats
     );
 
@@ -261,17 +285,92 @@ export class AgentsEngine {
       this.spawnSeabird(i);
     }
 
+    let loadedCount = 0;
+    const totalPacks = 3;
+    const notifyDone = (stage: string) => {
+      loadedCount++;
+      onAssetProgress?.(loadedCount, totalPacks, stage);
+    };
+
     this.kayKit.load().then((loaded) => {
       if (loaded) this.upgradeExistingAgentsToKayKit();
+      notifyDone('Welcoming villagers to the harbor…');
     });
 
     this.boatLib.load().then((loaded) => {
       if (loaded) this.upgradeExistingBoatsToDetailedModels();
+      notifyDone('Launching harbor boats & yachts…');
     });
 
     this.deerLib.load().then((loaded) => {
       if (loaded) this.upgradeExistingDeerToRiggedModel();
+      notifyDone('Guiding forest deer to the meadows…');
     });
+  }
+
+  private createLanternGlowTexture(): THREE.CanvasTexture {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const g = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+      g.addColorStop(0.0, 'rgba(255, 250, 224, 1.0)');
+      g.addColorStop(0.28, 'rgba(255, 214, 118, 0.72)');
+      g.addColorStop(0.62, 'rgba(255, 168, 68, 0.22)');
+      g.addColorStop(1.0, 'rgba(255, 145, 45, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private populateBoatLanterns(lanternGroup: THREE.Group, variant: BoatVariant, detailed: boolean): void {
+    while (lanternGroup.children.length > 0) {
+      lanternGroup.remove(lanternGroup.children[0]);
+    }
+
+    const spots: [number, number, number, number][] =
+      variant === 'yacht'
+        ? detailed
+          ? [
+              [0, 0.72, 1.28, 0.85],   // Bow warm lantern
+              [0, 1.18, 0.12, 1.05],   // Upper bridge cabin light
+              [0.32, 0.74, -0.96, 0.78], // Starboard stern deck lamp
+              [-0.32, 0.74, -0.96, 0.78], // Port stern deck lamp
+            ]
+          : [
+              [0, 0.45, 0.52, 0.8],
+              [0, 0.48, -0.45, 0.8],
+            ]
+        : detailed
+          ? [
+              [0, 0.56, 0.74, 0.82],   // Bow fishing lantern
+              [0, 0.64, -0.62, 0.88],  // Stern hanging lantern
+            ]
+          : [
+              [0, 0.44, 0.48, 0.78],
+              [0, 0.46, -0.42, 0.78],
+            ];
+
+    for (const [lx, ly, lz, haloScale] of spots) {
+      const post = new THREE.Mesh(this.sharedLanternPostGeo, this.matWoodProp);
+      post.position.set(lx, ly - 0.14, lz);
+      lanternGroup.add(post);
+
+      const bulb = new THREE.Mesh(this.sharedLanternBulbGeo, this.matLanternBulb);
+      bulb.position.set(lx, ly, lz);
+      lanternGroup.add(bulb);
+
+      const halo = new THREE.Sprite(this.matLanternHalo);
+      halo.position.set(lx, ly, lz);
+      halo.scale.setScalar(haloScale);
+      lanternGroup.add(halo);
+    }
   }
 
   private upgradeExistingDeerToRiggedModel(): void {
@@ -334,6 +433,7 @@ export class AgentsEngine {
     s.wakeMesh.position.set(0, 0.03, built.wakeZ);
     s.wakeBaseScale = built.wakeScale;
     s.hasDetailedHull = true;
+    this.populateBoatLanterns(s.lanternGroup, s.variant, true);
   }
 
   private populateBoatPassengers(s: SailboatAgent): void {
@@ -1098,6 +1198,10 @@ export class AgentsEngine {
     const passengerContainer = new THREE.Group();
     g.add(passengerContainer);
 
+    const lanternGroup = new THREE.Group();
+    lanternGroup.visible = false;
+    g.add(lanternGroup);
+
     const wakeShape = new THREE.Shape();
     wakeShape.moveTo(0, 0);
     wakeShape.lineTo(-0.46, -1.55);
@@ -1118,6 +1222,7 @@ export class AgentsEngine {
     const boat: SailboatAgent = {
       group: g,
       hullContainer,
+      lanternGroup,
       sailMesh,
       wakeMesh,
       wakeBaseScale: 1.0,
@@ -1138,6 +1243,8 @@ export class AgentsEngine {
 
     if (this.boatLib.isReady) {
       this.applyBoatHull(boat);
+    } else {
+      this.populateBoatLanterns(lanternGroup, variant, false);
     }
     this.populateBoatPassengers(boat);
     this.sailboats.push(boat);
@@ -1168,13 +1275,13 @@ export class AgentsEngine {
 
   // ==================== MAIN SIMULATION TICK ====================
 
-  public update(dt: number, elapsedTime: number, world: WorldState): void {
+  public update(dt: number, elapsedTime: number, world: WorldState, nightGlow = 0): void {
     const safeDt = Math.min(dt, 0.05);
 
     this.updateDeer(safeDt, elapsedTime, world);
     this.updateButterflies(elapsedTime, world);
     this.updateVillagers(safeDt, elapsedTime, world);
-    this.updateBoats(safeDt, elapsedTime, world);
+    this.updateBoats(safeDt, elapsedTime, world, nightGlow);
     this.updateSeabirds(safeDt, elapsedTime);
   }
 
@@ -1459,10 +1566,17 @@ export class AgentsEngine {
   }
 
   // Multi-whisker open-water steering AI: boats gracefully navigate coastlines, piers, bridges & each other!
-  private updateBoats(dt: number, elapsedTime: number, world: WorldState): void {
+  private updateBoats(dt: number, elapsedTime: number, world: WorldState, nightGlow = 0): void {
     const whiskerAngles = [0, 0.38, -0.38, 0.85, -0.85, 1.45, -1.45, 2.2, -2.2];
 
+    // Warm boat lanterns glow softly at dusk/night & stay completely off in bright daytime
+    const lanternIntensity = nightGlow > 0.22 ? clamp((nightGlow - 0.22) / 0.52, 0, 1) : 0;
+    const flicker = 0.90 + 0.10 * Math.sin(elapsedTime * 5.3);
+    this.matLanternBulb.opacity = lanternIntensity;
+    this.matLanternHalo.opacity = lanternIntensity * 0.82 * flicker;
+
     for (const s of this.sailboats) {
+      s.lanternGroup.visible = lanternIntensity > 0.02;
       for (const pr of s.passengerRigs) {
         pr.mixer.update(dt);
       }
@@ -1601,6 +1715,9 @@ export class AgentsEngine {
     this.kayKit.dispose();
     this.boatLib.dispose();
     this.deerLib.dispose();
+    this.lanternHaloTex.dispose();
+    this.sharedLanternBulbGeo.dispose();
+    this.sharedLanternPostGeo.dispose();
     this.sharedMats.forEach((m) => m.dispose());
   }
 }

@@ -18,6 +18,8 @@ import {
   Hand,
   LocateFixed,
   Orbit,
+  Clock,
+  BookOpen,
 } from 'lucide-react';
 import {
   CastleVariant,
@@ -65,6 +67,7 @@ interface BottomDockProps {
   onCycleTime: () => void;
   onSelectTimePreset: (preset: TimePreset) => void;
   onScrubTime: (t: number) => void;
+  onSyncLocalTime: () => void;
   muted: boolean;
   onToggleMute: () => void;
   zenMode: boolean;
@@ -73,6 +76,7 @@ interface BottomDockProps {
   onLoadPreset: (kind: 'starter' | 'kingdom' | 'ocean') => void;
   onExportJson: () => void;
   onImportJson: (text: string) => void;
+  onShowWelcome: () => void;
 }
 
 interface SubOption {
@@ -139,6 +143,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onCycleTime,
   onSelectTimePreset,
   onScrubTime,
+  onSyncLocalTime,
   muted,
   onToggleMute,
   zenMode,
@@ -147,6 +152,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onLoadPreset,
   onExportJson,
   onImportJson,
+  onShowWelcome,
 }) => {
   const [sunOpen, setSunOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -300,10 +306,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       <div className="relative flex flex-col items-center pb-safe px-2 sm:px-3">
         {/* Pop-up Sun / Time-of-Day Scrubber Panel */}
         {sunOpen && (
-          <div className="pointer-events-auto mb-2.5 w-[min(284px,92vw)] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
+          <div className="pointer-events-auto mb-2.5 w-[min(288px,92vw)] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-bold tracking-wide text-[#425A6B]">Sun &amp; Atmosphere</span>
-              <span className="text-xs font-semibold capitalize text-[#8A6938]">{timePreset}</span>
+              <span className="text-xs font-semibold capitalize text-[#8A6938]">
+                {timePreset === 'twilight' ? 'Night' : timePreset}
+              </span>
             </div>
             <input
               type="range"
@@ -313,7 +321,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               value={timeOfDay}
               onChange={(e) => onScrubTime(parseFloat(e.target.value))}
               aria-label="Time of day"
-              className="mb-2.5 h-2.5 w-full cursor-pointer appearance-none rounded-full bg-gradient-to-r from-[#A8DCEF] via-[#FFD878] via-65% to-[#2F4674]"
+              className="mb-2.5 h-2.5 w-full cursor-pointer appearance-none rounded-full bg-gradient-to-r from-[#A8DCEF] via-[#FFD878] via-65% to-[#1A2E4B]"
             />
             <div className="grid grid-cols-4 gap-1.5">
               {(['morning', 'midday', 'sunset', 'twilight'] as TimePreset[]).map((p) => (
@@ -327,10 +335,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       : 'bg-[#EDE7D9] text-[#3B505F] hover:bg-[#E2DAC7]'
                   }`}
                 >
-                  {p}
+                  {p === 'twilight' ? 'Night' : p}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={onSyncLocalTime}
+              className="mt-2 flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1 text-xs font-semibold text-[#2E4250] hover:bg-[#E2DAC7] cursor-pointer"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              <span>
+                Use Local Time ({new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})
+              </span>
+            </button>
           </div>
         )}
 
@@ -453,6 +471,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span>Load File</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onShowWelcome();
+              }}
+              className="mt-1.5 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Welcome Card</span>
+            </button>
 
             <div className="mt-2.5 border-t border-[#E6DFCE] pt-2 text-[11px] leading-snug text-[#5B6F7D]">
               Tip: Pinch with 2 fingers to zoom &amp; pan anytime, or tap Look Around to rotate freely.

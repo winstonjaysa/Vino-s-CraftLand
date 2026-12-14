@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { ScenePipeline } from './rendering/ScenePipeline';
+import { getLocalTimeOfDay, ScenePipeline } from './rendering/ScenePipeline';
 import { BottomDock } from './ui/BottomDock';
+import { LoadingScreen } from './ui/LoadingScreen';
+import { WelcomeCard } from './ui/WelcomeCard';
 import {
   InteractionMode,
   LookDragAction,
@@ -8,6 +10,23 @@ import {
   ToolId,
   ToolSelection,
 } from './core/types';
+
+const WELCOME_STORAGE_KEY = 'vinos_craftland_welcomed_v1';
+
+function presetForTime(t: number): TimePreset {
+  if (t < 0.34) return 'morning';
+  if (t < 0.62) return 'midday';
+  if (t < 0.84) return 'sunset';
+  return 'twilight';
+}
+
+function isNewUser(): boolean {
+  try {
+    return window.localStorage.getItem(WELCOME_STORAGE_KEY) !== '1';
+  } catch {
+    return true;
+  }
+}
 
 const INITIAL_SELECTION: ToolSelection = {
   tool: 'terrain',
@@ -34,16 +53,24 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const pipelineRef = useRef<ScenePipeline | null>(null);
 
+  const [initialLocalTime] = useState(() => getLocalTimeOfDay());
   const [selection, setSelection] = useState<ToolSelection>(INITIAL_SELECTION);
   const [interactionMode, setInteractionMode] = useState<InteractionMode>('paint');
   const [lookDragAction, setLookDragAction] = useState<LookDragAction>('orbit');
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const [timeOfDay, setTimeOfDay] = useState(0.46);
-  const [timePreset, setTimePreset] = useState<TimePreset>('midday');
+  const [timeOfDay, setTimeOfDay] = useState(initialLocalTime);
+  const [timePreset, setTimePreset] = useState<TimePreset>(() => presetForTime(initialLocalTime));
   const [muted, setMuted] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Interactive animated loading screen & new-user-only Welcome Aboard card
+  const [loadProgress, setLoadProgress] = useState(14);
+  const [loadStage, setLoadStage] = useState('Loading your assets…');
+  const [sceneReady, setSceneReady] = useState(false);
+  const [showLoading, setShowLoading] = useState(true);
+  const [showWelcome, setShowWelcome] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -66,6 +93,13 @@ export default function App() {
         setTimeOfDay(t);
         setTimePreset(preset);
       },
+      onLoadProgress: (pct, stage, ready) => {
+        setLoadProgress(pct);
+        setLoadStage(stage);
+        if (ready) {
+          setSceneReady(true);
+        }
+      },
     });
     pipelineRef.current = pipeline;
 
@@ -73,6 +107,22 @@ export default function App() {
       pipeline.dispose();
       pipelineRef.current = null;
     };
+  }, []);
+
+  const handleLoadingFinished = useCallback(() => {
+    setShowLoading(false);
+    if (isNewUser()) {
+      setShowWelcome(true);
+    }
+  }, []);
+
+  const handleCloseWelcome = useCallback(() => {
+    setShowWelcome(false);
+    try {
+      window.localStorage.setItem(WELCOME_STORAGE_KEY, '1');
+    } catch {
+      // Ignore private-browsing storage errors
+    }
   }, []);
 
   const handleSetInteractionMode = useCallback((mode: InteractionMode) => {
@@ -131,6 +181,12 @@ export default function App() {
   const handleScrubTime = useCallback((t: number) => {
     pipelineRef.current?.setTimeOfDayContinuous(t);
   }, []);
+
+  const handleSyncLocalTime = useCallback(() => {
+    pipelineRef.current?.syncToLocalTime();
+    const formatted = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    showToast(`Synced to local time (${formatted})`);
+  }, [showToast]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -276,6 +332,7 @@ export default function App() {
         onCycleTime={handleCycleTime}
         onSelectTimePreset={handleSelectTimePreset}
         onScrubTime={handleScrubTime}
+        onSyncLocalTime={handleSyncLocalTime}
         muted={muted}
         onToggleMute={handleToggleMute}
         zenMode={zenMode}
@@ -284,7 +341,22 @@ export default function App() {
         onLoadPreset={handleLoadPreset}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
+        onShowWelcome={() => setShowWelcome(true)}
       />
+
+      {/* Interactive animated storybook loading screen */}
+      {showLoading && (
+        <LoadingScreen
+          progress={loadProgress}
+          stage={loadStage}
+          ready={sceneReady}
+          timePreset={timePreset}
+          onFinished={handleLoadingFinished}
+        />
+      )}
+
+      {/* Storybook Welcome Aboard card shown automatically for first-time players */}
+      {!showLoading && showWelcome && <WelcomeCard onClose={handleCloseWelcome} />}
     </main>
   );
 }
