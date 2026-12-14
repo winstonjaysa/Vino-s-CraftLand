@@ -107,6 +107,7 @@ interface SailboatAgent {
   cruiseSpeed: number;
   turnBias: number;
   phase: number;
+  stuckTimer: number;
 }
 
 interface SeabirdAgent {
@@ -547,36 +548,52 @@ export class AgentsEngine {
     return true;
   }
 
-  // Checks continuous world position clearance for villagers (strictly on roads, active bridges, or pier decks!)
-  private isVillagerPointSafe(wx: number, wz: number, world: WorldState): boolean {
-    if (Math.abs(wx) > HALF_WORLD - 1.5 || Math.abs(wz) > HALF_WORLD - 1.5) return false;
-
-    // 1. Inside an active arched bridge deck? Always valid!
+  private isPointOnBridge(wx: number, wz: number): boolean {
     for (const br of this.activeBridges) {
       const halfLen = (br.span + 1.05) * CELL_SIZE * 0.5;
       const along = br.axis === 'x' ? wx - br.x : wz - br.z;
       const across = br.axis === 'x' ? Math.abs(wz - br.z) : Math.abs(wx - br.x);
-      if (Math.abs(along) <= halfLen && across <= 0.65) {
+      if (Math.abs(along) <= halfLen && across <= 0.62) {
         return true;
       }
     }
+    return false;
+  }
 
-    // 2. Inside a harbor pier deck? Valid!
+  private getPierDeckHeight(wx: number, wz: number): number | null {
     for (const pier of this.activePiers) {
       const endX = pier.x + pier.dirX * pier.length;
       const endZ = pier.z + pier.dirZ * pier.length;
-      if (distToSegment2D(wx, wz, pier.x - pier.dirX * 0.5, pier.z - pier.dirZ * 0.5, endX, endZ) < 0.58) {
-        return true;
+      if (distToSegment2D(wx, wz, pier.x - pier.dirX * 0.35, pier.z - pier.dirZ * 0.35, endX, endZ) < 0.48) {
+        return pier.y + 0.04;
       }
     }
+    return null;
+  }
 
-    // 3. Otherwise must be on land & NOT inside any building, castle, tree, rock, or water
+  // Checks continuous world position clearance for villagers (strictly on dry land, active bridges, or pier decks!)
+  private isVillagerPointSafe(wx: number, wz: number, world: WorldState): boolean {
+    if (Math.abs(wx) > HALF_WORLD - 1.5 || Math.abs(wz) > HALF_WORLD - 1.5) return false;
+
+    // 1. Inside an active arched bridge deck? Always valid!
+    if (this.isPointOnBridge(wx, wz)) {
+      return true;
+    }
+
+    // 2. Inside a harbor pier deck? Valid!
+    if (this.getPierDeckHeight(wx, wz) !== null) {
+      return true;
+    }
+
+    // 3. Otherwise MUST be strictly on dry land above water (never coastal submerged edge!) & clear of obstacles
+    if (world.sampleHeight(wx, wz) < 0.22) return false;
+
     const { gx, gz } = world.worldToCell(wx, wz);
     if (!world.inBounds(gx, gz)) return false;
     if (world.isWater(gx, gz)) return false;
     if (this.isCellSolidObstacle(gx, gz, world)) return false;
 
-    // Also maintain a 0.72-unit margin from adjacent building/castle walls so villagers never clip eaves!
+    // Also maintain a margin from adjacent building/castle walls so villagers never clip eaves!
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dz === 0) continue;
@@ -586,7 +603,7 @@ export class AgentsEngine {
         const nc = world.content[world.idx(nx, nz)];
         if (world.isBuildingContent(nc) || nc === CellContent.Rock || nc === CellContent.PropFountain) {
           const np = world.cellToWorld(nx, nz);
-          if (Math.hypot(wx - np.x, wz - np.z) < 0.96) return false;
+          if (Math.hypot(wx - np.x, wz - np.z) < 0.94) return false;
         }
       }
     }
@@ -594,24 +611,54 @@ export class AgentsEngine {
     return true;
   }
 
-  // Full multi-point footprint + bridge + pier + shoreline clearance check for boats!
-  private isBoatPositionClear(
+  // Continuous clearance + escape gradient for boats so they NEVER dead-lock or spin in place!
+  private computeBoatSafety(
     x: number,
     z: number,
     clearance: number,
     world: WorldState,
     ignoreBoat?: SailboatAgent
-  ): boolean {
-    const edgeLimit = HALF_WORLD - clearance - 1.6;
-    if (Math.abs(x) > edgeLimit || Math.abs(z) > edgeLimit) return false;
+  ): { clear: boolean; margin: number; escapeX: number; escapeZ: number } {
+    let minMargin = 10.0;
+    let escapeX = 0;
+    let escapeZ = 0;
+
+    const edgeLimit = HALF_WORLD - clearance - 2.0;
+    if (Math.abs(x) > edgeLimit) {
+      const d = edgeLimit - Math.abs(x);
+      minMargin = Math.min(minMargin, d);
+      escapeX += -Math.sign(x) * (1.2 - d);
+    }
+    if (Math.abs(z) > edgeLimit) {
+      const d = edgeLimit - Math.abs(z);
+      minMargin = Math.min(minMargin, d);
+      escapeZ += -Math.sign(z) * (1.2 - d);
+    }
 
     // 1. Center + 8 perimeter points around hull clearance circle must ALL be deep open water!
-    if (world.sampleHeight(x, z) > -0.4) return false;
+    const centerH = world.sampleHeight(x, z);
+    if (centerH > -0.36) {
+      const deficit = -0.36 - centerH;
+      minMargin = Math.min(minMargin, deficit - 0.6);
+      // Push outward away from island center when center itself is shallow/land
+      const outLen = Math.hypot(x, z) || 1;
+      escapeX += (x / outLen) * 1.5;
+      escapeZ += (z / outLen) * 1.5;
+    }
+
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const px = x + Math.cos(a) * clearance;
-      const pz = z + Math.sin(a) * clearance;
-      if (world.sampleHeight(px, pz) > -0.32) return false;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const px = x + ca * clearance;
+      const pz = z + sa * clearance;
+      const ph = world.sampleHeight(px, pz);
+      if (ph > -0.30) {
+        const pen = Math.min(2.0, (ph + 0.30) * 1.8 + 0.15);
+        minMargin = Math.min(minMargin, -pen);
+        escapeX -= ca * (1.0 + pen);
+        escapeZ -= sa * (1.0 + pen);
+      }
     }
 
     // 2. Keep wide clear distance from EVERY bridge span so tall masts & hulls NEVER clip bridges!
@@ -621,8 +668,21 @@ export class AgentsEngine {
       const az = br.axis === 'z' ? br.z - halfLen : br.z;
       const bx = br.axis === 'x' ? br.x + halfLen : br.x;
       const bz = br.axis === 'z' ? br.z + halfLen : br.z;
-      if (distToSegment2D(x, z, ax, az, bx, bz) < clearance + 1.6) {
-        return false;
+      const vx = bx - ax;
+      const vz = bz - az;
+      const lenSq = vx * vx + vz * vz;
+      const t = lenSq > 0.0001 ? clamp(((x - ax) * vx + (z - az) * vz) / lenSq, 0, 1) : 0;
+      const cx = ax + vx * t;
+      const cz = az + vz * t;
+      const dist = Math.hypot(x - cx, z - cz);
+      const req = clearance + 1.55;
+      const margin = dist - req;
+      if (margin < minMargin) minMargin = margin;
+      if (margin < 0.6) {
+        const w = 1.0 + Math.max(0, -margin) * 2.0;
+        const inv = dist > 0.001 ? 1 / dist : 1;
+        escapeX += (dist > 0.001 ? (x - cx) * inv : 1) * w;
+        escapeZ += (dist > 0.001 ? (z - cz) * inv : 0) * w;
       }
     }
 
@@ -630,37 +690,124 @@ export class AgentsEngine {
     for (const pier of this.activePiers) {
       const endX = pier.x + pier.dirX * pier.length;
       const endZ = pier.z + pier.dirZ * pier.length;
-      if (distToSegment2D(x, z, pier.x, pier.z, endX, endZ) < clearance + 1.05) {
-        return false;
+      const vx = endX - pier.x;
+      const vz = endZ - pier.z;
+      const lenSq = vx * vx + vz * vz;
+      const t = lenSq > 0.0001 ? clamp(((x - pier.x) * vx + (z - pier.z) * vz) / lenSq, 0, 1) : 0;
+      const cx = pier.x + vx * t;
+      const cz = pier.z + vz * t;
+      const dist = Math.hypot(x - cx, z - cz);
+      const req = clearance + 1.05;
+      const margin = dist - req;
+      if (margin < minMargin) minMargin = margin;
+      if (margin < 0.5) {
+        const w = 1.0 + Math.max(0, -margin) * 2.0;
+        const inv = dist > 0.001 ? 1 / dist : 1;
+        escapeX += (dist > 0.001 ? (x - cx) * inv : pier.dirX) * w;
+        escapeZ += (dist > 0.001 ? (z - cz) * inv : pier.dirZ) * w;
       }
     }
 
     // 4. Keep clear of other boats so vessels glide past each other gracefully!
     for (const other of this.sailboats) {
       if (other === ignoreBoat) continue;
-      const minSep = clearance + other.clearance + 0.65;
-      if (Math.hypot(x - other.x, z - other.z) < minSep) {
-        return false;
+      const dx = x - other.x;
+      const dz = z - other.z;
+      const dist = Math.hypot(dx, dz);
+      const req = clearance + other.clearance + 0.65;
+      const margin = dist - req;
+      if (margin < minMargin) minMargin = margin;
+      if (margin < 0.5) {
+        const w = 1.0 + Math.max(0, -margin) * 2.2;
+        const inv = dist > 0.001 ? 1 / dist : 1;
+        escapeX += (dist > 0.001 ? dx * inv : 1) * w;
+        escapeZ += (dist > 0.001 ? dz * inv : 0) * w;
       }
     }
 
-    return true;
+    return {
+      clear: minMargin >= 0,
+      margin: minMargin,
+      escapeX,
+      escapeZ,
+    };
+  }
+
+  private isBoatPositionClear(
+    x: number,
+    z: number,
+    clearance: number,
+    world: WorldState,
+    ignoreBoat?: SailboatAgent
+  ): boolean {
+    return this.computeBoatSafety(x, z, clearance, world, ignoreBoat).clear;
+  }
+
+  private pickClearInitialBoatYaw(
+    x: number,
+    z: number,
+    clearance: number,
+    world: WorldState,
+    ignoreBoat?: SailboatAgent
+  ): number {
+    const tangentYaw = Math.atan2(-z, x);
+    let bestYaw = tangentYaw;
+    let bestScore = -9999;
+    for (let i = 0; i < 16; i++) {
+      const cand = tangentYaw + (i / 16) * Math.PI * 2;
+      const fx = Math.sin(cand);
+      const fz = Math.cos(cand);
+      const c1 = this.isBoatPositionClear(x + fx * clearance * 1.2, z + fz * clearance * 1.2, clearance, world, ignoreBoat);
+      const c2 = c1 && this.isBoatPositionClear(x + fx * clearance * 2.5, z + fz * clearance * 2.5, clearance, world, ignoreBoat);
+      const c3 = c2 && this.isBoatPositionClear(x + fx * clearance * 4.0, z + fz * clearance * 4.0, clearance, world, ignoreBoat);
+      const score = (c1 ? 40 : -100) + (c2 ? 60 : 0) + (c3 ? 80 : 0) - Math.abs(wrapAngle(cand - tangentYaw)) * 6;
+      if (score > bestScore) {
+        bestScore = score;
+        bestYaw = cand;
+      }
+    }
+    return bestYaw;
   }
 
   private findClearBoatSpawn(
     nearX: number,
     nearZ: number,
     clearance: number,
-    world: WorldState
+    world: WorldState,
+    ignoreBoat?: SailboatAgent
   ): { x: number; z: number } | null {
+    // Prefer open-sea spots that ALSO have a clear forward runway so boats glide immediately without turning in circles!
+    const hasRunway = (cx: number, cz: number): boolean => {
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const nx = cx + Math.sin(a) * clearance * 2.1;
+        const nz = cz + Math.cos(a) * clearance * 2.1;
+        if (this.isBoatPositionClear(nx, nz, clearance, world, ignoreBoat)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     // Spiral outward from harbor pier into verified deep clear open sea
-    for (let r = 3.2; r <= 20; r += 1.4) {
-      const steps = Math.max(12, Math.floor(r * 3));
+    for (let r = 4.2; r <= 34; r += 1.6) {
+      const steps = Math.max(12, Math.floor(r * 2.8));
       for (let i = 0; i < steps; i++) {
         const a = (i / steps) * Math.PI * 2;
         const cx = nearX + Math.cos(a) * r;
         const cz = nearZ + Math.sin(a) * r;
-        if (this.isBoatPositionClear(cx, cz, clearance, world)) {
+        if (this.isBoatPositionClear(cx, cz, clearance, world, ignoreBoat) && hasRunway(cx, cz)) {
+          return { x: cx, z: cz };
+        }
+      }
+    }
+    // Fallback around world center outer ocean ring
+    for (let r = 18; r <= 38; r += 3.0) {
+      for (let i = 0; i < 20; i++) {
+        const a = (i / 20) * Math.PI * 2;
+        const cx = Math.cos(a) * r;
+        const cz = Math.sin(a) * r;
+        if (this.isBoatPositionClear(cx, cz, clearance, world, ignoreBoat)) {
           return { x: cx, z: cz };
         }
       }
@@ -680,7 +827,7 @@ export class AgentsEngine {
     this.activeBridges = layout.bridges;
     this.activePiers = layout.piers;
 
-    // 1. Collect road & bridge cells for villager street graph
+    // 1. Collect road & verified bridge cells for villager street graph (NEVER orphan water tiles!)
     for (let gz = 1; gz < world.size - 1; gz++) {
       for (let gx = 1; gx < world.size - 1; gx++) {
         const idx = world.idx(gx, gz);
@@ -689,9 +836,17 @@ export class AgentsEngine {
         const key = cellKey(gx, gz);
 
         if (c === CellContent.Road) {
-          const isBridge = world.isWater(gx, gz);
-          this.roadNodesMap.set(key, { key, gx, gz, x, z, isBridge, isPier: false });
-          this.roadNodeKeys.push(key);
+          const isWaterCell = world.isWater(gx, gz);
+          const onActiveBridge = this.isPointOnBridge(x, z);
+          if (isWaterCell) {
+            if (onActiveBridge) {
+              this.roadNodesMap.set(key, { key, gx, gz, x, z, isBridge: true, isPier: false });
+              this.roadNodeKeys.push(key);
+            }
+          } else if (world.sampleHeight(x, z) >= 0.22 || onActiveBridge) {
+            this.roadNodesMap.set(key, { key, gx, gz, x, z, isBridge: onActiveBridge, isPier: false });
+            this.roadNodeKeys.push(key);
+          }
         }
 
         if (this.isMeadowCellClearForDeer(gx, gz, world)) {
@@ -719,13 +874,27 @@ export class AgentsEngine {
       this.roadGraph.set(node.key, neighbors);
     }
 
-    // 3. Connect pier promenade endpoints ONLY to adjacent road cells (so villagers stroll out onto piers & back!)
+    // 3. Connect pier promenade endpoints ONLY when the walk from shore road to pier deck stays 100% safe & dry!
     layout.piers.forEach((pier, pi) => {
-      const shoreKey = this.findNearestGraphNodeKey(pier.x, pier.z, this.roadNodesMap, 2.2);
+      const shoreKey = this.findNearestGraphNodeKey(pier.x, pier.z, this.roadNodesMap, 1.55);
       if (!shoreKey) return;
+      const shoreNode = this.roadNodesMap.get(shoreKey)!;
+      const px = pier.x + pier.dirX * (pier.length * 0.6);
+      const pz = pier.z + pier.dirZ * (pier.length * 0.6);
+      // Verify intermediate points between shore road & pier deck never cross open water
+      const mid1Safe = this.isVillagerPointSafe(
+        shoreNode.x * 0.65 + px * 0.35,
+        shoreNode.z * 0.65 + pz * 0.35,
+        world
+      );
+      const mid2Safe = this.isVillagerPointSafe(
+        shoreNode.x * 0.35 + px * 0.65,
+        shoreNode.z * 0.35 + pz * 0.65,
+        world
+      );
+      if (!mid1Safe || !mid2Safe) return;
+
       const pKey = `pier_${pi}`;
-      const px = pier.x + pier.dirX * (pier.length * 0.65);
-      const pz = pier.z + pier.dirZ * (pier.length * 0.65);
       this.roadNodesMap.set(pKey, {
         key: pKey,
         gx: pier.gx,
@@ -839,52 +1008,143 @@ export class AgentsEngine {
     return rev;
   }
 
+  // Wipe all dynamic world agents cleanly when loading a new preset, importing a save, or resetting the game
+  public resetAllAgents(): void {
+    for (const d of this.deer) this.group.remove(d.group);
+    this.deer = [];
+    for (const b of this.butterflies) this.group.remove(b.group);
+    this.butterflies = [];
+    for (const v of this.villagers) this.group.remove(v.group);
+    this.villagers = [];
+    for (const s of this.sailboats) this.group.remove(s.group);
+    this.sailboats = [];
+  }
+
+  private pickSafeMeadowNode(world: WorldState): NavNode | null {
+    if (this.meadowNodeKeys.length === 0) return null;
+    for (let tries = 0; tries < 24; tries++) {
+      const key = this.meadowNodeKeys[Math.floor(Math.random() * this.meadowNodeKeys.length)];
+      const node = this.meadowNodesMap.get(key);
+      if (node && this.isDeerPointSafe(node.x, node.z, world)) return node;
+    }
+    for (const node of this.meadowNodesMap.values()) {
+      if (this.isDeerPointSafe(node.x, node.z, world)) return node;
+    }
+    return null;
+  }
+
+  private pickSafeRoadNode(world: WorldState): NavNode | null {
+    if (this.roadNodeKeys.length === 0) return null;
+    for (let tries = 0; tries < 24; tries++) {
+      const key = this.roadNodeKeys[Math.floor(Math.random() * this.roadNodeKeys.length)];
+      const node = this.roadNodesMap.get(key);
+      if (node && this.isVillagerPointSafe(node.x, node.z, world)) return node;
+    }
+    for (const node of this.roadNodesMap.values()) {
+      if (this.isVillagerPointSafe(node.x, node.z, world)) return node;
+    }
+    return null;
+  }
+
   public syncWithWorld(world: WorldState, layout: ArchitectureLayout): void {
     this.rebuildNavigationGraphs(world, layout);
 
-    // 1. Sync Deer (strictly on open meadow nodes)
-    const desiredDeer = Math.min(3, Math.max(1, Math.floor(this.meadowNodeKeys.length / 16)));
-    while (this.deer.length < desiredDeer && this.meadowNodeKeys.length > 0) {
-      const key = this.meadowNodeKeys[Math.floor(Math.random() * this.meadowNodeKeys.length)];
-      const spot = this.meadowNodesMap.get(key)!;
-      this.spawnDeer(spot.x, spot.z);
-    }
+    // 1. Sync Deer (strictly on dry open meadow nodes — ZERO deer on Open Sea!)
+    const desiredDeer =
+      this.meadowNodeKeys.length >= 6
+        ? Math.min(3, Math.max(1, Math.floor(this.meadowNodeKeys.length / 16)))
+        : 0;
+
     while (this.deer.length > desiredDeer) {
       this.group.remove(this.deer.pop()!.group);
     }
-    // Invalidate existing deer paths so they immediately respect any newly placed buildings/trees/bridges
-    for (const d of this.deer) {
+    // Relocate or remove any existing deer stranded over sea or inside newly placed obstacles
+    for (let i = this.deer.length - 1; i >= 0; i--) {
+      const d = this.deer[i];
       d.path = [];
+      if (!this.isDeerPointSafe(d.x, d.z, world)) {
+        const nearestKey = this.findNearestGraphNodeKey(d.x, d.z, this.meadowNodesMap, 12.0);
+        const nearest = nearestKey ? this.meadowNodesMap.get(nearestKey) : null;
+        const spot =
+          nearest && this.isDeerPointSafe(nearest.x, nearest.z, world)
+            ? nearest
+            : this.pickSafeMeadowNode(world);
+        if (spot) {
+          d.x = spot.x;
+          d.z = spot.z;
+          d.state = 'lookup';
+          d.stateTimer = 1.6;
+          d.group.position.set(d.x, world.sampleHeight(d.x, d.z), d.z);
+        } else {
+          this.group.remove(d.group);
+          this.deer.splice(i, 1);
+        }
+      }
+    }
+    while (this.deer.length < desiredDeer) {
+      const spot = this.pickSafeMeadowNode(world);
+      if (!spot) break;
+      this.spawnDeer(spot.x, spot.z, world);
     }
 
-    // 2. Sync Butterflies
-    const desiredButterflies = Math.min(7, Math.floor(this.meadowNodeKeys.length / 9));
-    while (this.butterflies.length < desiredButterflies && this.meadowNodeKeys.length > 0) {
-      const key = this.meadowNodeKeys[Math.floor(Math.random() * this.meadowNodeKeys.length)];
-      const spot = this.meadowNodesMap.get(key)!;
-      this.spawnButterfly(spot.x, spot.z);
-    }
+    // 2. Sync Butterflies (strictly anchored over dry land meadows — ZERO over Open Sea!)
+    const desiredButterflies =
+      this.meadowNodeKeys.length >= 4 ? Math.min(7, Math.floor(this.meadowNodeKeys.length / 9)) : 0;
     while (this.butterflies.length > desiredButterflies) {
       this.group.remove(this.butterflies.pop()!.group);
     }
-
-    // 3. Sync Villagers (strictly on road/bridge/pier network)
-    const desiredVillagers = Math.min(
-      10,
-      layout.buildings.length > 0 && this.roadNodeKeys.length > 1
-        ? Math.max(4, Math.floor(layout.buildings.length * 0.9))
-        : 0
-    );
-    while (this.villagers.length < desiredVillagers && this.roadNodeKeys.length > 0) {
-      const key = this.roadNodeKeys[Math.floor(Math.random() * this.roadNodeKeys.length)];
-      const spot = this.roadNodesMap.get(key)!;
-      this.spawnVillager(spot.x, spot.z);
+    for (let i = this.butterflies.length - 1; i >= 0; i--) {
+      const b = this.butterflies[i];
+      if (world.sampleHeight(b.anchorX, b.anchorZ) < 0.25) {
+        const spot = this.pickSafeMeadowNode(world);
+        if (spot) {
+          b.anchorX = spot.x;
+          b.anchorZ = spot.z;
+        } else {
+          this.group.remove(b.group);
+          this.butterflies.splice(i, 1);
+        }
+      }
     }
+    while (this.butterflies.length < desiredButterflies) {
+      const spot = this.pickSafeMeadowNode(world);
+      if (!spot) break;
+      this.spawnButterfly(spot.x, spot.z);
+    }
+
+    // 3. Sync Villagers (strictly on verified dry road/bridge/pier network — NEVER standing on sea!)
+    const desiredVillagers =
+      layout.buildings.length > 0 && this.roadNodeKeys.length > 1
+        ? Math.min(10, Math.max(4, Math.floor(layout.buildings.length * 0.9)))
+        : 0;
     while (this.villagers.length > desiredVillagers) {
       this.group.remove(this.villagers.pop()!.group);
     }
-    for (const v of this.villagers) {
+    for (let i = this.villagers.length - 1; i >= 0; i--) {
+      const v = this.villagers[i];
       v.path = [];
+      if (!this.isVillagerPointSafe(v.x, v.z, world)) {
+        const nearestKey = this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 12.0);
+        const nearest = nearestKey ? this.roadNodesMap.get(nearestKey) : null;
+        const spot =
+          nearest && this.isVillagerPointSafe(nearest.x, nearest.z, world)
+            ? nearest
+            : this.pickSafeRoadNode(world);
+        if (spot) {
+          v.x = spot.x;
+          v.z = spot.z;
+          v.waitTimer = 0.6;
+          v.group.position.set(v.x, this.sampleWalkHeight(v.x, v.z, world), v.z);
+        } else {
+          this.group.remove(v.group);
+          this.villagers.splice(i, 1);
+        }
+      }
+    }
+    while (this.villagers.length < desiredVillagers) {
+      const spot = this.pickSafeRoadNode(world);
+      if (!spot) break;
+      this.spawnVillager(spot.x, spot.z, world);
     }
 
     // 4. Sync Boats (1 Royal Yacht + 2 Wooden Jute Boats spawned strictly in deep clear water away from bridges/piers)
@@ -892,24 +1152,49 @@ export class AgentsEngine {
       3,
       Math.max(layout.piers.length > 0 ? 2 : 0, Math.ceil(layout.piers.length * 0.75))
     );
+    while (this.sailboats.length > desiredBoats) {
+      this.group.remove(this.sailboats.pop()!.group);
+    }
+    // Validate existing boats so none get trapped on newly raised land, coves, bridges, or piers!
+    for (let i = this.sailboats.length - 1; i >= 0; i--) {
+      const s = this.sailboats[i];
+      if (!this.isBoatPositionClear(s.x, s.z, s.clearance, world, s)) {
+        const pier = layout.piers.length > 0 ? layout.piers[i % layout.piers.length] : null;
+        const spawn = this.findClearBoatSpawn(
+          pier ? pier.x + pier.dirX * (pier.length + 4.5) : s.x,
+          pier ? pier.z + pier.dirZ * (pier.length + 4.5) : s.z,
+          s.clearance,
+          world,
+          s
+        );
+        if (spawn) {
+          s.x = spawn.x;
+          s.z = spawn.z;
+          s.yaw = this.pickClearInitialBoatYaw(s.x, s.z, s.clearance, world, s);
+          s.stuckTimer = 0;
+          s.group.position.set(s.x, 0.02, s.z);
+          s.group.rotation.y = s.yaw;
+        } else {
+          this.group.remove(s.group);
+          this.sailboats.splice(i, 1);
+        }
+      }
+    }
     while (this.sailboats.length < desiredBoats && layout.piers.length > 0) {
       const pier = layout.piers[this.sailboats.length % layout.piers.length];
       const variant: BoatVariant = this.sailboats.length === 0 ? 'yacht' : 'jute';
       const clearance = variant === 'yacht' ? 2.15 : 1.5;
       const spawn = this.findClearBoatSpawn(
-        pier.x + pier.dirX * (pier.length + 3.5),
-        pier.z + pier.dirZ * (pier.length + 3.5),
+        pier.x + pier.dirX * (pier.length + 4.5),
+        pier.z + pier.dirZ * (pier.length + 4.5),
         clearance,
         world
       );
       if (spawn) {
-        this.spawnSailboat(spawn.x, spawn.z, variant, clearance);
+        this.spawnSailboat(spawn.x, spawn.z, variant, clearance, world);
       } else {
         break;
       }
-    }
-    while (this.sailboats.length > desiredBoats) {
-      this.group.remove(this.sailboats.pop()!.group);
     }
   }
 
@@ -967,10 +1252,11 @@ export class AgentsEngine {
     }
   }
 
-  private spawnDeer(x: number, z: number): void {
+  private spawnDeer(x: number, z: number, world: WorldState): void {
+    const startY = Math.max(0.25, world.sampleHeight(x, z));
     const rig = this.deerLib.isReady ? this.deerLib.createDeer() : null;
     if (rig) {
-      rig.root.position.set(x, 0, z);
+      rig.root.position.set(x, startY, z);
       this.group.add(rig.root);
       this.deer.push({
         group: rig.root,
@@ -1009,7 +1295,7 @@ export class AgentsEngine {
       legs.push(leg);
     }
 
-    g.position.set(x, 0, z);
+    g.position.set(x, startY, z);
     this.group.add(g);
     this.deer.push({
       group: g,
@@ -1105,7 +1391,8 @@ export class AgentsEngine {
     return { group: g, leftLeg, rightLeg, leftArm, rightArm, head };
   }
 
-  private spawnVillager(x: number, z: number): void {
+  private spawnVillager(x: number, z: number, world: WorldState): void {
+    const startY = this.sampleWalkHeight(x, z, world);
     const roles: VillagerRole[] = ['farmer', 'fisherman', 'townswoman', 'traveler'];
     const idx = this.villagers.length;
     const role = roles[idx % roles.length];
@@ -1114,7 +1401,7 @@ export class AgentsEngine {
 
     const rig = this.kayKit.isReady ? this.kayKit.createVillager(role, idx, false) : null;
     if (rig) {
-      rig.root.position.set(x, 0, z);
+      rig.root.position.set(x, startY, z);
       this.group.add(rig.root);
       this.villagers.push({
         group: rig.root,
@@ -1142,7 +1429,7 @@ export class AgentsEngine {
 
     const tunicMat = this.tunicMats[idx % this.tunicMats.length];
     const parts = this.buildDetailedVillagerModel(role, tunicMat);
-    parts.group.position.set(x, 0, z);
+    parts.group.position.set(x, startY, z);
     this.group.add(parts.group);
 
     this.villagers.push({
@@ -1167,7 +1454,8 @@ export class AgentsEngine {
     x: number,
     z: number,
     variant: BoatVariant,
-    clearance: number
+    clearance: number,
+    world: WorldState
   ): void {
     const g = new THREE.Group();
     const hullContainer = new THREE.Group();
@@ -1214,7 +1502,7 @@ export class AgentsEngine {
     wakeMesh.position.set(0, 0.03, -0.46);
     g.add(wakeMesh);
 
-    const initialYaw = Math.atan2(-z, x); // Tangent to island coast
+    const initialYaw = this.pickClearInitialBoatYaw(x, z, clearance, world);
     g.position.set(x, 0.02, z);
     g.rotation.y = initialYaw;
     this.group.add(g);
@@ -1236,9 +1524,10 @@ export class AgentsEngine {
       x,
       z,
       yaw: initialYaw,
-      cruiseSpeed: variant === 'yacht' ? 0.92 : 1.12,
+      cruiseSpeed: variant === 'yacht' ? 0.96 : 1.15,
       turnBias: boatIndex % 2 === 0 ? 1 : -1,
       phase: Math.random() * Math.PI * 2,
+      stuckTimer: 0,
     };
 
     if (this.boatLib.isReady) {
@@ -1286,13 +1575,14 @@ export class AgentsEngine {
   }
 
   private updateDeer(dt: number, elapsedTime: number, world: WorldState): void {
-    for (const d of this.deer) {
+    for (let i = this.deer.length - 1; i >= 0; i--) {
+      const d = this.deer[i];
       d.stateTimer -= dt;
 
-      // If the player just placed a building or carved water right underneath this deer,
-      // gently run/escape to the closest adjacent clear meadow node (NO random map-wide teleport!)
+      // Hard sea-safety guard: deer NEVER stand on or walk across water!
       if (!this.isDeerPointSafe(d.x, d.z, world)) {
-        const escapeKey = this.findNearestGraphNodeKey(d.x, d.z, this.meadowNodesMap, 8.0);
+        const curH = world.sampleHeight(d.x, d.z);
+        const escapeKey = curH >= 0.25 ? this.findNearestGraphNodeKey(d.x, d.z, this.meadowNodesMap, 2.6) : null;
         if (escapeKey) {
           const esc = this.meadowNodesMap.get(escapeKey)!;
           const edx = esc.x - d.x;
@@ -1300,17 +1590,38 @@ export class AgentsEngine {
           const edist = Math.hypot(edx, edz);
           if (edist > 0.08) {
             const step = Math.min(edist, dt * 2.4);
-            d.x += (edx / edist) * step;
-            d.z += (edz / edist) * step;
-            d.yaw = steerAngle(d.yaw, Math.atan2(edx, edz), dt * 8.0);
-            d.state = 'run';
+            const nx = d.x + (edx / edist) * step;
+            const nz = d.z + (edz / edist) * step;
+            if (world.sampleHeight(nx, nz) >= 0.25) {
+              d.x = nx;
+              d.z = nz;
+              d.yaw = steerAngle(d.yaw, Math.atan2(edx, edz), dt * 8.0);
+              d.state = 'run';
+            } else {
+              d.x = esc.x;
+              d.z = esc.z;
+              d.path = [];
+            }
+          }
+        } else {
+          // Over water or stranded far from meadows -> immediately relocate to a safe meadow (or remove if none exist)
+          const safeSpot = this.pickSafeMeadowNode(world);
+          if (safeSpot) {
+            d.x = safeSpot.x;
+            d.z = safeSpot.z;
+            d.path = [];
+            d.state = 'lookup';
+            d.stateTimer = 1.6;
+          } else {
+            this.group.remove(d.group);
+            this.deer.splice(i, 1);
+            continue;
           }
         }
       }
 
       if (d.state === 'walk' || d.state === 'run') {
         if (d.path.length === 0) {
-          // Arrived cleanly at destination meadow!
           d.state = Math.random() > 0.35 ? 'graze' : 'lookup';
           d.stateTimer = 2.6 + Math.random() * 3.4;
         } else {
@@ -1326,14 +1637,12 @@ export class AgentsEngine {
             const nx = d.x + (dx / dist) * step;
             const nz = d.z + (dz / dist) * step;
 
-            // Real-time collision awareness before stepping forward!
             if (this.isDeerPointSafe(nx, nz, world)) {
               d.x = nx;
               d.z = nz;
               const targetYaw = Math.atan2(dx, dz);
               d.yaw = steerAngle(d.yaw, targetYaw, dt * (d.state === 'run' ? 8.5 : 5.2));
             } else {
-              // Obstacle appeared ahead — stop smoothly and replan instead of clipping!
               d.path = [];
               d.state = 'lookup';
               d.stateTimer = 1.0;
@@ -1341,7 +1650,6 @@ export class AgentsEngine {
           }
         }
       } else if (d.stateTimer <= 0) {
-        // Choose next natural behavior: graze, alert lookup, or walk along connected open meadow graph
         const r = Math.random();
         if (d.state === 'graze' && r < 0.35) {
           d.state = 'lookup';
@@ -1379,7 +1687,7 @@ export class AgentsEngine {
         }
       }
 
-      const groundY = Math.max(0.12, world.sampleHeight(d.x, d.z));
+      const groundY = world.sampleHeight(d.x, d.z);
       const runHop =
         d.state === 'run'
           ? Math.max(0, Math.sin(elapsedTime * 11.6 + d.phase)) * 0.12
@@ -1421,14 +1729,21 @@ export class AgentsEngine {
   }
 
   private updateVillagers(dt: number, elapsedTime: number, world: WorldState): void {
-    for (const v of this.villagers) {
+    for (let i = this.villagers.length - 1; i >= 0; i--) {
+      const v = this.villagers[i];
       if (v.rig) {
         v.rig.mixer.update(dt);
       }
 
-      // If the player builds a house directly on top of a villager, step them smoothly to the closest open road cell
+      // Hard sea-safety guard: villagers NEVER stand on or walk over open sea!
       if (!this.isVillagerPointSafe(v.x, v.z, world)) {
-        const safeKey = this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 6.0);
+        const overWater =
+          !this.isPointOnBridge(v.x, v.z) &&
+          this.getPierDeckHeight(v.x, v.z) === null &&
+          world.sampleHeight(v.x, v.z) < 0.22;
+        const safeKey = !overWater
+          ? this.findNearestGraphNodeKey(v.x, v.z, this.roadNodesMap, 2.0)
+          : null;
         if (safeKey) {
           const sn = this.roadNodesMap.get(safeKey)!;
           const sdx = sn.x - v.x;
@@ -1436,14 +1751,32 @@ export class AgentsEngine {
           const sdist = Math.hypot(sdx, sdz);
           if (sdist > 0.05) {
             const step = Math.min(sdist, dt * 1.9);
-            v.x += (sdx / sdist) * step;
-            v.z += (sdz / sdist) * step;
-            v.yaw = steerAngle(v.yaw, Math.atan2(sdx, sdz), dt * 9.0);
-            v.group.position.set(v.x, this.sampleWalkHeight(v.x, v.z, world), v.z);
-            v.group.rotation.y = v.yaw;
-            if (v.rig) v.rig.playState('walk', 0.2);
-            continue;
+            const nx = v.x + (sdx / sdist) * step;
+            const nz = v.z + (sdz / sdist) * step;
+            if (world.sampleHeight(nx, nz) >= 0.22 || this.isPointOnBridge(nx, nz) || this.getPierDeckHeight(nx, nz) !== null) {
+              v.x = nx;
+              v.z = nz;
+              v.yaw = steerAngle(v.yaw, Math.atan2(sdx, sdz), dt * 9.0);
+              v.group.position.set(v.x, this.sampleWalkHeight(v.x, v.z, world), v.z);
+              v.group.rotation.y = v.yaw;
+              if (v.rig) v.rig.playState('walk', 0.2);
+              continue;
+            }
           }
+        }
+        // Over water or blocked far from road -> relocate immediately to a verified safe road node (or despawn)
+        const safeSpot = this.pickSafeRoadNode(world);
+        if (safeSpot) {
+          v.x = safeSpot.x;
+          v.z = safeSpot.z;
+          v.path = [];
+          v.waitTimer = 0.5;
+          v.group.position.set(v.x, this.sampleWalkHeight(v.x, v.z, world), v.z);
+          continue;
+        } else {
+          this.group.remove(v.group);
+          this.villagers.splice(i, 1);
+          continue;
         }
       }
 
@@ -1495,7 +1828,6 @@ export class AgentsEngine {
       }
 
       const wp = v.path[0];
-      // Apply a tiny lane offset perpendicular to travel direction (narrower on bridges & piers!)
       const rawDx = wp.x - v.x;
       const rawDz = wp.z - v.z;
       const rawDist = Math.hypot(rawDx, rawDz);
@@ -1512,7 +1844,7 @@ export class AgentsEngine {
       }
 
       const onNarrowDeck = this.isPointOnBridgeOrPier(v.x, v.z);
-      const laneMag = onNarrowDeck ? v.laneOffset * 0.45 : v.laneOffset;
+      const laneMag = onNarrowDeck ? v.laneOffset * 0.35 : v.laneOffset;
       const perpX = -rawDz / rawDist;
       const perpZ = rawDx / rawDist;
       const goalX = wp.x + perpX * laneMag;
@@ -1558,16 +1890,16 @@ export class AgentsEngine {
           v.rightArm.rotation.x = swing * 0.42;
         }
       } else {
-        // Blocked by newly built structure — immediately recompute route!
+        // Blocked by newly built structure or coast edge — immediately recompute route!
         v.path = [];
-        v.waitTimer = 0.4;
+        v.waitTimer = 0.35;
       }
     }
   }
 
-  // Multi-whisker open-water steering AI: boats gracefully navigate coastlines, piers, bridges & each other!
+  // Smooth multi-whisker open-water steering AI with continuous clearance recovery (ZERO spinning in place!)
   private updateBoats(dt: number, elapsedTime: number, world: WorldState, nightGlow = 0): void {
-    const whiskerAngles = [0, 0.38, -0.38, 0.85, -0.85, 1.45, -1.45, 2.2, -2.2];
+    const whiskerAngles = [0, 0.35, -0.35, 0.78, -0.78, 1.32, -1.32, 2.0, -2.0, Math.PI];
 
     // Warm boat lanterns glow softly at dusk/night & stay completely off in bright daytime
     const lanternIntensity = nightGlow > 0.22 ? clamp((nightGlow - 0.22) / 0.52, 0, 1) : 0;
@@ -1575,17 +1907,34 @@ export class AgentsEngine {
     this.matLanternBulb.opacity = lanternIntensity;
     this.matLanternHalo.opacity = lanternIntensity * 0.82 * flicker;
 
-    for (const s of this.sailboats) {
+    for (let i = this.sailboats.length - 1; i >= 0; i--) {
+      const s = this.sailboats[i];
       s.lanternGroup.visible = lanternIntensity > 0.02;
       for (const pr of s.passengerRigs) {
         pr.mixer.update(dt);
       }
 
-      const lookNear = s.clearance * 1.15;
-      const lookFar = s.clearance * 2.25;
+      const curSafety = this.computeBoatSafety(s.x, s.z, s.clearance, world, s);
 
-      // Score candidate headings: prefer smooth forward progress + scenic coastal loop around islands
-      let bestAngle = s.yaw;
+      // If boat was caught directly inside newly raised land, relocate cleanly into open sea
+      if (world.sampleHeight(s.x, s.z) > -0.22) {
+        const spawn = this.findClearBoatSpawn(s.x, s.z, s.clearance, world, s);
+        if (spawn) {
+          s.x = spawn.x;
+          s.z = spawn.z;
+          s.yaw = this.pickClearInitialBoatYaw(s.x, s.z, s.clearance, world, s);
+          s.stuckTimer = 0;
+        }
+      }
+
+      const lookNear = s.clearance * 1.15;
+      const lookFar = s.clearance * 2.45;
+      const escLen = Math.hypot(curSafety.escapeX, curSafety.escapeZ);
+      const hasEscape = !curSafety.clear && escLen > 0.01;
+      const escYaw = hasEscape ? Math.atan2(curSafety.escapeX, curSafety.escapeZ) : s.yaw;
+
+      // Score candidate headings: prefer smooth forward progress + open scenic coastal loop
+      let bestAngle = hasEscape ? escYaw : s.yaw;
       let bestScore = -9999;
 
       for (const offset of whiskerAngles) {
@@ -1597,27 +1946,33 @@ export class AgentsEngine {
         const x2 = s.x + fx * lookFar;
         const z2 = s.z + fz * lookFar;
 
-        const clear1 = this.isBoatPositionClear(x1, z1, s.clearance, world, s);
-        const clear2 = clear1 && this.isBoatPositionClear(x2, z2, s.clearance, world, s);
+        const s1 = this.computeBoatSafety(x1, z1, s.clearance, world, s);
+        const s2 = s1.clear ? this.computeBoatSafety(x2, z2, s.clearance, world, s) : s1;
 
         let score = 0;
-        if (clear2) score += 100;
-        else if (clear1) score += 35;
-        else score -= 120;
+        if (s1.clear && s2.clear) score += 120;
+        else if (s1.clear) score += 50 + clamp(s2.margin, -2, 2) * 10;
+        else score += clamp(s1.margin, -4, 0) * 35 - 70;
 
         // Strongly prefer gentle turns over sudden reversals
-        score -= Math.abs(offset) * 18;
+        score -= Math.abs(offset) * 16;
 
-        // Gentle scenic tendency to stay within ~12..24 units of the island archipelago
-        const rFromCenter = Math.hypot(x2, z2);
-        if (rFromCenter > 24) {
-          score -= (rFromCenter - 24) * 3.5;
-        } else if (rFromCenter < 10) {
-          score -= (10 - rFromCenter) * 2.0;
+        // If encroaching on a margin boundary, reward headings aligned with outward escape normal
+        if (hasEscape) {
+          const align = Math.cos(wrapAngle(candYaw - escYaw));
+          score += align * 65;
         }
 
-        // Slight consistent clockwise/counter-clockwise coastal patrol bias
-        score += Math.sign(offset) * s.turnBias * 1.8;
+        // Gentle scenic tendency to stay in open coastal waters (~14..28 units from center)
+        const rFromCenter = Math.hypot(x2, z2);
+        if (rFromCenter > 28) {
+          score -= (rFromCenter - 28) * 3.2;
+        } else if (rFromCenter < 13) {
+          score -= (13 - rFromCenter) * 2.2;
+        }
+
+        // Consistent clockwise/counter-clockwise coastal patrol bias
+        score += Math.sign(offset) * s.turnBias * 2.2;
 
         if (score > bestScore) {
           bestScore = score;
@@ -1625,29 +1980,55 @@ export class AgentsEngine {
         }
       }
 
-      // Smooth maritime rudder steering
-      const turnRate = s.variant === 'yacht' ? 0.72 : 0.95;
+      // Smooth maritime rudder steering toward chosen open-water heading
+      const turnRate = s.variant === 'yacht' ? 0.95 : 1.25;
       const prevYaw = s.yaw;
       s.yaw = steerAngle(s.yaw, bestAngle, turnRate * dt);
-      const turnBank = clamp(wrapAngle(s.yaw - prevYaw) * 5.0, -0.07, 0.07);
+      const headingError = Math.abs(wrapAngle(bestAngle - s.yaw));
+      const turnBank = clamp(wrapAngle(s.yaw - prevYaw) * 4.5, -0.07, 0.07);
 
-      const stepDist = s.cruiseSpeed * dt;
+      // Modulate forward throttle smoothly during tight turns so the boat glides naturally
+      const speedFactor = headingError > 1.2 ? 0.52 : headingError > 0.6 ? 0.78 : 1.0;
+      const stepDist = s.cruiseSpeed * speedFactor * dt;
       const nx = s.x + Math.sin(s.yaw) * stepDist;
       const nz = s.z + Math.cos(s.yaw) * stepDist;
+      const nextSafety = this.computeBoatSafety(nx, nz, s.clearance, world, s);
 
-      if (this.isBoatPositionClear(nx, nz, s.clearance, world, s)) {
+      let moved = false;
+      // Move forward if clear OR if actively escaping out of a boundary encroachment while staying in deep water!
+      if (
+        nextSafety.clear ||
+        (nextSafety.margin > curSafety.margin + 0.0005 && world.sampleHeight(nx, nz) <= -0.28)
+      ) {
         s.x = nx;
         s.z = nz;
-      } else {
-        // Immediate obstacle (e.g. player just raised an island or bridge right in front!) -> pivot smoothly away
-        s.yaw += s.turnBias * 1.45 * dt;
-        // If completely trapped inside newly painted land, slide gently outward toward deepest open sea
-        if (!this.isBoatPositionClear(s.x, s.z, s.clearance * 0.7, world, s)) {
-          const outAngle = Math.atan2(s.x || 1, s.z || 1);
-          s.x += Math.sin(outAngle) * dt * 2.4;
-          s.z += Math.cos(outAngle) * dt * 2.4;
-          s.yaw = steerAngle(s.yaw, outAngle, dt * 2.0);
+        moved = true;
+      } else if (hasEscape) {
+        // Gentle lateral current drift away from nearby hull/pier/shore boundary so boats never deadlock!
+        const ex = s.x + (curSafety.escapeX / escLen) * dt * 1.15;
+        const ez = s.z + (curSafety.escapeZ / escLen) * dt * 1.15;
+        if (world.sampleHeight(ex, ez) <= -0.28) {
+          s.x = ex;
+          s.z = ez;
+          moved = true;
         }
+      }
+
+      if (moved && headingError < 1.35) {
+        s.stuckTimer = Math.max(0, s.stuckTimer - dt * 2.0);
+      } else {
+        s.stuckTimer += dt;
+      }
+
+      // Anti-spin failsafe: if completely walled inside a closed lagoon/cove, relocate smoothly to open sea
+      if (s.stuckTimer > 2.4) {
+        const spawn = this.findClearBoatSpawn(s.x, s.z, s.clearance, world, s);
+        if (spawn) {
+          s.x = spawn.x;
+          s.z = spawn.z;
+          s.yaw = this.pickClearInitialBoatYaw(s.x, s.z, s.clearance, world, s);
+        }
+        s.stuckTimer = 0;
       }
 
       const swell = Math.sin(elapsedTime * 2.0 + s.phase) * 0.03;
@@ -1677,18 +2058,7 @@ export class AgentsEngine {
   }
 
   private isPointOnBridgeOrPier(x: number, z: number): boolean {
-    for (const br of this.activeBridges) {
-      const halfLen = (br.span + 1.0) * CELL_SIZE * 0.5;
-      const along = br.axis === 'x' ? x - br.x : z - br.z;
-      const across = br.axis === 'x' ? Math.abs(z - br.z) : Math.abs(x - br.x);
-      if (Math.abs(along) <= halfLen && across <= 0.75) return true;
-    }
-    for (const pier of this.activePiers) {
-      const endX = pier.x + pier.dirX * pier.length;
-      const endZ = pier.z + pier.dirZ * pier.length;
-      if (distToSegment2D(x, z, pier.x, pier.z, endX, endZ) < 0.7) return true;
-    }
-    return false;
+    return this.isPointOnBridge(x, z) || this.getPierDeckHeight(x, z) !== null;
   }
 
   private sampleWalkHeight(x: number, z: number, world: WorldState): number {
@@ -1704,11 +2074,12 @@ export class AgentsEngine {
       }
     }
 
-    const h = world.sampleHeight(x, z);
-    if (h < 0.16) {
-      return 0.3;
+    const pierY = this.getPierDeckHeight(x, z);
+    if (pierY !== null) {
+      return pierY;
     }
-    return h;
+
+    return world.sampleHeight(x, z);
   }
 
   public dispose(): void {

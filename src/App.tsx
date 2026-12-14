@@ -246,6 +246,15 @@ export default function App() {
     [showToast]
   );
 
+  const handleResetGame = useCallback(() => {
+    setSelection(INITIAL_SELECTION);
+    setInteractionMode('paint');
+    setLookDragAction('orbit');
+    pipelineRef.current?.setToolSelection(INITIAL_SELECTION);
+    pipelineRef.current?.resetGame();
+    showToast('Game reset to fresh Cove Island');
+  }, [showToast]);
+
   const handleExportJson = useCallback(() => {
     const json = pipelineRef.current?.exportWorldJson();
     if (!json) return;
@@ -369,6 +378,7 @@ export default function App() {
         onToggleZenMode={() => setZenMode((z) => !z)}
         onScreenshot={handleScreenshot}
         onLoadPreset={handleLoadPreset}
+        onResetGame={handleResetGame}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
         onShowWelcome={() => setShowWelcome(true)}

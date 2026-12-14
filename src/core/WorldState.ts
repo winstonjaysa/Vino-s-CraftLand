@@ -817,6 +817,14 @@ export class WorldState {
     return { loaded: false, timeOfDay: 0.46 };
   }
 
+  public clearSavedStorage(): void {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }
+
   // Compute crisp 2D Shoreline Signed Distance Field (SDF) texture (160x160) for ocean foam contours & shallow water depth
   public buildWaterDataTexture(texSize = 160): Uint8Array {
     const data = new Uint8Array(texSize * texSize * 4);

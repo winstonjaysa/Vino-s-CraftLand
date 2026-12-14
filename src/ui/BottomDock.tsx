@@ -20,6 +20,7 @@ import {
   Orbit,
   Clock,
   BookOpen,
+  RefreshCw,
 } from 'lucide-react';
 import {
   CastleVariant,
@@ -74,6 +75,7 @@ interface BottomDockProps {
   onToggleZenMode: () => void;
   onScreenshot: () => void;
   onLoadPreset: (kind: 'starter' | 'kingdom' | 'ocean') => void;
+  onResetGame: () => void;
   onExportJson: () => void;
   onImportJson: (text: string) => void;
   onShowWelcome: () => void;
@@ -150,12 +152,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleZenMode,
   onScreenshot,
   onLoadPreset,
+  onResetGame,
   onExportJson,
   onImportJson,
   onShowWelcome,
 }) => {
   const [sunOpen, setSunOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isLookMode = interactionMode === 'look';
@@ -472,17 +476,58 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onShowWelcome();
-              }}
-              className="mt-1.5 flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span>Welcome Card</span>
-            </button>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setConfirmReset(false);
+                  onShowWelcome();
+                }}
+                className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-2.5 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Welcome Card</span>
+              </button>
+
+              {!confirmReset ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-[#F5E4DF] px-2.5 py-1.5 text-xs font-semibold text-[#8E3B2E] hover:bg-[#EED3CB] cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Reset Game</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="flex min-h-[36px] items-center justify-center rounded-lg bg-[#EDE7D9] px-2.5 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+
+            {confirmReset && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#E5BFB5] bg-[#FDF1ED] px-2.5 py-2">
+                <span className="text-[11px] font-semibold text-[#7A3227]">
+                  Erase saved island &amp; start fresh?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmReset(false);
+                    setMenuOpen(false);
+                    onResetGame();
+                  }}
+                  className="min-h-[30px] shrink-0 rounded-md bg-[#B54B3C] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#9C3E30] cursor-pointer whitespace-nowrap"
+                >
+                  Reset Now
+                </button>
+              </div>
+            )}
 
             <div className="mt-2.5 border-t border-[#E6DFCE] pt-2 text-[11px] leading-snug text-[#5B6F7D]">
               Tip: Pinch with 2 fingers to zoom &amp; pan anytime, or tap Look Around to rotate freely.
@@ -749,6 +794,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               aria-label="Studio Settings"
               onClick={() => {
                 setSunOpen(false);
+                setConfirmReset(false);
                 setMenuOpen((prev) => !prev);
               }}
               title="Studio Settings, Presets & Photo Mode"

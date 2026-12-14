@@ -518,9 +518,30 @@ export class ScenePipeline {
       this.camTargetGoal.set(0, 0.5, 0.35);
     }
     this.clearAllPropMeshes();
+    this.agents.resetAllAgents();
     this.rebuildWorldVisuals(true);
     this.world.saveToLocalStorage(this.timeOfDayGoal);
     this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+  }
+
+  public resetGame(): void {
+    this.audio.unlock();
+    this.audio.playFoley('splash');
+    this.world.clearSavedStorage();
+    this.world.loadStarterIsland();
+
+    const localTime = getLocalTimeOfDay();
+    this.timeOfDay = localTime;
+    this.timeOfDayGoal = localTime;
+
+    this.setInteractionMode('paint');
+    this.setLookDragAction('orbit');
+    this.resetCameraView();
+    this.clearAllPropMeshes();
+    this.agents.resetAllAgents();
+    this.rebuildWorldVisuals(true);
+    this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+    this.callbacks.onTimeChange(this.timeOfDayGoal, this.getNearestTimePreset(this.timeOfDayGoal));
   }
 
   public zoomStep(delta: number): void {
@@ -580,6 +601,7 @@ export class ScenePipeline {
       this.timeOfDay = t;
       this.timeOfDayGoal = t;
       this.clearAllPropMeshes();
+      this.agents.resetAllAgents();
       this.rebuildWorldVisuals(true);
       this.world.saveToLocalStorage(t);
       this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
