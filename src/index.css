@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    touch-action: none;
+  }
+}
+
+.font-display {
+  font-family: 'Fraunces', Georgia, serif;
+}
+
+.dock-medallion {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+.dock-medallion:hover {
+  transform: translateY(-4px) scale(1.06);
+}
+
+.dock-medallion-active {
+  transform: translateY(-8px) scale(1.13);
+  box-shadow: 0 0 0 3px rgba(255, 245, 200, 0.92), 0 10px 22px rgba(15, 38, 54, 0.36);
+}
+
+.dock-medallion-active:hover {
+  transform: translateY(-9px) scale(1.14);
+}
+
+.sub-swatch {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease;
+}
+
+.sub-swatch:hover {
+  transform: translateY(-3px) scale(1.08);
+}
+
+.sub-swatch-active {
+  transform: translateY(-4px) scale(1.12);
+  box-shadow: 0 0 0 2.5px rgba(255, 244, 196, 0.96), 0 6px 14px rgba(15, 38, 54, 0.34);
+}
+
+.label-shadow {
+  text-shadow: 0 1px 3px rgba(14, 34, 48, 0.85), 0 0 8px rgba(14, 34, 48, 0.55);
+}
+
+/* Soft storybook tilt-shift atmospheric edge framing (zero backdrop-filter cost) */
+.diorama-frame {
+  background:
+    linear-gradient(
+      to bottom,
+      rgba(168, 213, 220, 0.24) 0%,
+      rgba(168, 213, 220, 0.0) 11%,
+      rgba(168, 213, 220, 0.0) 89%,
+      rgba(44, 72, 92, 0.16) 100%
+    );
+}
+
+.paper-grain {
+  background-image: radial-gradient(rgba(40, 56, 72, 0.06) 0.5px, transparent 0.5px);
+  background-size: 6px 6px;
+}

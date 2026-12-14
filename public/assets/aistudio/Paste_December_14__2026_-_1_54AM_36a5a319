@@ -1,0 +1,237 @@
+# MASTER ENGINEERING & ART DIRECTION SPECIFICATION: PAINTERLY FAIRYTALE KINGDOM-BUILDER SANDBOX (ENTERPRISE HD REPLICATION PROMPT)
+
+## 1. EXECUTIVE DIRECTIVE & CORE PRODUCT VISION
+Build an enterprise-grade, ultra-HD (1080p/1440p/4K at a locked 60 FPS) interactive 3D fairytale diorama and kingdom-builder sandbox where the player paints directly onto a living ocean canvas and watches an organic, storybook medieval world emerge and animate autonomously. Every single visual cue, shader gradient, micro-animation, structural shake, particle emission, UI badge, and procedural rule must replicate a lush, hand-painted gouache-and-watercolor diorama brought to life in real-time 3D. There is zero resource grinding, zero fail states, zero intrusive HUD clutter, and zero rigid boxy grid artifacts—every brushstroke triggers immediate tactile gratification through spring-damped squash-and-stretch physics, contextual architectural auto-merging, rippling coastal water foam, reactive wildlife, and wandering villagers.
+
+Deliver the complete application as a production-ready, self-contained modular codebase using **TypeScript, React 18+, Three.js (WebGL2 with WebGPU-compatible shader structuring), custom GLSL vertex/fragment shaders, GPU InstancedMesh batching, Web Workers for asynchronous chunk geometry generation, and the Web Audio API** for procedural foley and minimalist piano acoustics. Require zero external paid API keys and generate all procedural textures, painterly noise atlases, normal/roughness maps, audio buffers, and modular geometry cleanly inside the engine pipeline so the application launches instantaneously with studio-grade polish.
+
+---
+
+## 2. VISUAL DIRECTION, PAINTERLY SHADER PIPELINE & EXACT COLOR ARCHITECTURE
+
+### 2.1 Art Style Philosophy: Illustrated 3D Gouache Diorama
+Avoid glossy plastic PBR surfaces, harsh dark photographic shadows, or raw pixelated low-poly facets. Achieve an unmistakable **illustrated storybook / Ghibli-inspired painterly 3D aesthetic** through five coordinated rendering techniques:
+1. **Brush-Stroke Surface Texturing**: Blend world-space triplanar hand-painted gouache noise textures (soft directional brush dabs, subtle watercolor paper grain, and painterly edge feathering) across terrain, stone walls, plaster facades, and pitched roofs so geometry reads like a living painting from both zoomed-out kingdom panoramas and intimate wildlife close-ups.
+2. **Soft Cel-Influenced Diffuse Shading**: Replace stark Lambertian light falloff with a wrapped half-Lambert lighting curve (`NdotL * 0.55 + 0.45`) sampled through a subtle 3-stop painterly color ramp that shifts shadow troughs slightly toward cool teal-violet (`#395B73`) rather than muddy gray or pure black, preserving bright fairytale vibrancy in shaded crevices.
+3. **Crisp Architectural Rim & Edge Highlights**: Apply view-dependent subtle Fresnel rim lighting and bevel-edge curvature brightening (`+8%` to `+14%` luminance along roof ridges, masonry corners, window sills, and timber beams) so stacked castles and lakeside cottages pop crisply against foliage and water.
+4. **Painted Micro-Detail Density**: Never leave flat bare polygons. Automatically dress every terrain slope, roofline, cliff edge, and retaining wall with thousands of GPU-instanced grass blades, clustered wildflower specks, mossy rock caps, draping emerald ivy curtains, wooden crates, chimneys, and fluttering fabric banners.
+5. **Atmospheric Perspective & Soft Tilt-Shift Depth**: Blend a delicate cyan-pastel horizon haze (`#75B8C8` at midday, `#E8B88A` at golden hour) with ultra-subtle depth-of-field softening along the far upper screen edge, giving the entire kingdom the tactile miniature charm of a handcrafted tabletop world.
+
+### 2.2 Master Color Palette (Exact Hex Reference Matrix)
+Enforce strict color harmony across all procedural shaders, textures, and materials using these calibrated palettes:
+- **Ocean & Waterways**:
+  - Deep open sea gradient: `#1A789B` to `#2993B3`
+  - Mid-depth coastal turquoise: `#44AEC2` to `#67C5CE`
+  - Shallow submerged sand tint: `#7ECDC8` blending into warm `#A9BCA0`
+  - Specular star-glints & foam crests: `#E6FAFD` to pure `#FFFFFF`
+- **Terrain & Ground Biomes**:
+  - Sunlit meadow grass: `#88B84E`, `#72A343`, `#A3CA5E`
+  - Shaded meadow / tree-canopy floor: `#3F7254`, `#4F8456`
+  - Dry coastal sand & dirt paths: `#D2B389`, `#C29D72`, `#E0C9A4`
+  - Wet shoreline rim (water contact band): `#8B6D52`, `#735842`
+  - Cobblestone town plazas & stone trails: `#87898F`, `#A2A4A8`, `#6E7178`
+  - Natural mossy cliffs & boulders: `#7D8387`, `#979B9D`, `#5B6568` with `#638D44` moss caps
+- **Flora & Foliage**:
+  - Conifer / pine forests: `#295753`, `#396E65`, `#1D3F3D` with `#4D8779` sun-lit tips
+  - Lush deciduous oak / forest canopies: `#5B9144`, `#77AD4E`, `#95C45E`, shadowed underside `#335C3E`
+  - Cherry blossom / pink fairytale trees: `#F2A5B5`, `#F9CBD6`, `#DC7F95`, shadowed core `#B86A7D`
+  - Warm autumn / peach accent trees: `#E39E76`, `#F0BC91`
+  - Hanging castle ivy & climbing vines: `#487B3B`, `#629A49`, `#35612D`
+- **Architecture & Props**:
+  - Tier 1 coastal timber shacks: weathered driftwood `#6B5D51`, dark stilts `#493F37`, mossy shingle roofs `#4D6059`
+  - Tier 2 Tudor plaster walls: warm parchment cream `#EFECE1`, shadowed cream `#CFC9BB`
+  - Tier 2 half-timber structural beams: dark oak `#3D3129`, `#4E3F35`
+  - Tier 2 roofs: dusty slate blue `#485A6F`, `#5D7188`, and rustic burgundy-terracotta `#8D504A`, `#A56157`
+  - Tier 3 limestone keeps, towers & viaducts: sun-warmed pale stone `#DCD3C4`, `#C3B9A9`, shaded mortar `#8D8882`
+  - Tier 3 grand palace tiled roofs: muted rose-terracotta `#B67168`, `#9A5D5A`, `#C9857B`
+  - Emissive glowing windows & sunset lanterns: warm honey gold `#FFD56A`, core `#FFF0B5`
+  - Heraldic vertical castle banners: royal marigold `#F2C641`, `#D9A626`
+  - Timber arched bridges & harbor piers: warm cedar `#8E6548`, `#A87D5B`, shadowed planks `#5A402E`
+
+---
+
+## 3. CAMERA RIG, PROJECTION & FLUID NAVIGATION CONTROLS
+Configure an axonometric three-quarter overhead camera system engineered for effortless diorama inspection:
+- **Projection Geometry**: Use a narrow-FOV telephoto perspective camera (`FOV = 24°` to `26°`) positioned at a pitch elevation of `38°–42°` above the horizontal plane and a default yaw of `45°` (classic isometric diagonal framing). This narrow perspective preserves clean isometric lines like an architectural illustration while retaining subtle natural parallax when panning across towering castle keeps and mountain waterfalls.
+- **Continuous Zoom Range**: Support seamless exponential scroll-wheel / pinch zooming across three cinematic scale tiers:
+  1. **Grand Kingdom Panorama** (camera distance `85–110 units`): frames an entire multi-island coastline, walled citadel, harbor, and distant sea mist.
+  2. **District Building Scale** (camera distance `30–55 units`, default): ideal for painting waterfront villages, bridges, castle wings, and forests with crisp building detail.
+  3. **Intimate Wildlife Close-Up** (camera distance `10–18 units`): frames individual grazing deer, fluttering butterflies, swaying grass stalks, mossy rocks, and stone mortar textures in razor-sharp HD.
+- **Critically Damped Motion**: Smooth all pan (`WASD` / arrow keys / right-click drag / two-finger drag), smooth 360° yaw orbit (`Q`/`E` or middle-click drag), and zoom targets through an exponential spring damper (`lambda = 10.0`) so camera glides feel silky and weightless without overshoot. Clamp world boundaries softly so the player never loses sight of their kingdom over infinite empty ocean.
+
+---
+
+## 4. TERRAIN ENGINE: ORGANIC METABALL HEIGHTFIELD & TERRACED SCULPTING
+Although player inputs snap gently to an underlying spatial grid (e.g., `1.0 × 1.0` world-unit logical cells across a `128 × 128` or expandable chunked world) for clean architectural alignment, the terrain mesh MUST NEVER appear blocky or grid-bound.
+
+### 4.1 Smooth Organic Island Generation
+- Represent terrain height $H(x, z)$ on a high-resolution subdivided vertex mesh (`4 × 4` sub-vertices per logical cell) driven by a Gaussian-smoothed metaball / radial kernel accumulation field combined with low-frequency domain-warped Simplex noise (`±0.14` horizontal contour perturbation).
+- When the player clicks once in open water (`H < 0.0`), raise a rounded organic mound (`radius ≈ 2.2` logical units) smoothly above sea level (`H = 0.0` to `+1.35`). Dragging adjacent strokes seamlessly fuses mounds via smooth-minimum (`smin`) metaball blending into natural curved peninsulas, coves, crescent bays, and winding river channels.
+- **Multi-Level Elevation & Cliffs**: Repeatedly painting terrain over an existing landmass steps elevation upward into distinct terraced plateaus (`Level 1: Coastal Meadow +1.0`, `Level 2: Upland Hills +2.6`, `Level 3: Highland Cliffs +4.5`, `Level 4: Mountain Peaks +6.8`). Where slope gradient $\|\nabla H\|$ exceeds `0.62`, automatically blend the surface material from meadow grass into sculpted vertical mossy limestone rock strata with chiseled horizontal ledge striations and overhang shadows.
+
+### 4.2 Biome Surface Painting & Shoreline Transitions
+- Maintain per-vertex continuous material weight channels (`w_grass`, `w_sand`, `w_dirt`, `w_cobble`, `w_cliff`, `w_wet`).
+- **Automatic Wet Shoreline Rim**: Wherever terrain height falls within `0.0 <= H <= 0.38`, automatically transition grass into damp coastal sand (`#8B6D52` near `H = 0.0` drying to `#D2B389` at `H = 0.35`), suppressing grass blade instancing along the tide line so beaches look naturally sculpted.
+- **Submerged Seabed**: Extend island bases smoothly beneath the water plane down to `H = -2.2` so translucent shallow water visibly reveals submerged sandy shoals and rock shelves beneath the surface.
+
+---
+
+## 5. THE LIVING WATER & WATERFALL SHADER SYSTEM
+
+### 5.1 Stylized Painterly Ocean Shader
+Render the global sea plane at `Y = 0.0` with a dedicated multi-pass/custom GLSL fragment shader exhibiting exact visual fidelity:
+1. **Bathymetric Depth Gradient**: Sample terrain depth `depth = waterY - terrainH(x, z)`. Interpolate smoothly from translucent pale turquoise (`#7ECDC8`, `alpha = 0.68`) in shallow coves (`depth < 0.8`) through vibrant cerulean (`#349EB8`) to deep azure (`#1A789B`) in open water (`depth > 2.4`).
+2. **Painted Wave Texture & Subtle Undulation**: Advect two orthogonal layers of soft painterly brush-stroke noise (`scale 0.18` and `0.35`, slow drift velocities) to produce subtle sunlit horizontal water ripples without noisy high-frequency distortion.
+3. **Scattered Specular Star-Glints**: Generate thousands of crisp, tiny, twinkling white specular dots (`1.5px–3.5px` screen-space size) scattered organically across the ocean surface using animated cellular Voronoi peak thresholding modulated by camera view angle and sun direction. Glints must fade smoothly in and out like sunlight dancing on calm fairytale water.
+4. **Concentric Animated Shoreline Foam Rings**: Compute a real-time 2D Signed Distance Field (SDF) from all land edges (`H >= 0.0`), bridge pilings, docks, and coastal stilts. Render `2` to `3` crisp, hand-drawn broken white foam contour rings (`#E8FBFF` to `#FFFFFF`) that pulse gently outward (`sin(sdf * 14.0 - time * 2.4)` modulated by organic curl noise) and dissolve gracefully into open water. When new land is raised out of the sea, emit a temporary expanding circular splash ripple ring radiating outward across `3.5` units over `1.1` seconds.
+5. **Dynamic Soft Reflections**: Render subtle, vertically blurred, low-opacity (`22%–30%`) planar or screen-space tint reflections of coastal houses, cherry blossoms, stone viaducts, and bridges onto calm harbor water, distorted softly by gentle horizontal wave ripples.
+
+### 5.2 Cascading Cliff Waterfalls
+Whenever a high-elevation pond or water source borders a cliff drop (`ΔH >= 1.5`), procedurally generate a curved waterfall ribbon mesh clinging to the rock face:
+- Scroll dual layered translucent cyan-white foam curtains vertically downward (`speed = 2.8 units/sec`) with jagged alpha-clipped painterly streaks and brighter aerated crests (`#FFFFFF`) at rock ledges.
+- Continuously spawn soft, billowing circular watercolor mist puffs (`billboard particles`) rising and dissipating at the plunge pool base, paired with concentric boiling white foam rings in the receiving pond.
+
+---
+
+## 6. TACTILE BRUSH CURSOR & EXACT SPRING-DAMPER PHYSICS (SHAKE, POP-IN & WOBBLE)
+
+### 6.1 The Hand-Drawn Luminous Chalk Cursor
+The player's world-space brush indicator is a signature tactile centerpiece and must obey three exact visual states:
+1. **Hover State (Idle Diamond)**: Render a crisp, slightly hand-sketched luminous white wireframe square (`#FFFFFF` core, `2.5px` visual weight, soft `6px` additive white halo glow) aligned to the active logical tile footprint (appearing as a clean diamond from the isometric camera). Apply subtle micro-jitter texture UV scrolling (`4 Hz` stepped chalk grain) so the line feels hand-drawn in living ink.
+2. **Dynamic 3D Contour Draping**: Project the cursor wireframe vertices vertically onto the live terrain heightfield mesh (`Y = terrainH(x, z) + 0.08`) using `12` subdivided segments per edge. As the player sweeps across rolling hills, sandy slopes, riverbanks, mossy boulders, or cliff terraces, the white outline bends and hugs every 3D contour seamlessly without ever clipping underground.
+3. **Active Press / Paint Morph (Square-to-Oval Squash)**: The instant the player presses and holds the left mouse button (or touches) to paint terrain, water, or flora, smoothly morph the sharp-cornered white diamond into a **softly rounded luminous chalk oval/circle** (`cornerRadius` lerping from `0.0` to `0.48` over `90ms` with a subtle `1.08x` radial pulse), then snap back to the clean diamond upon release.
+
+### 6.2 Exact Underdamped Spring-Damper Asset Animation Math
+Every newly spawned or upgraded asset (island mound, tree, hut, Tudor house, watchtower, palace roof, arched bridge, boulder, banner, bush) must animate via an explicit per-instance second-order underdamped harmonic spring system rather than linear easing:
+
+$$\ddot{s}(t) = -k \cdot (s(t) - s_{\text{target}}) - c \cdot \dot{s}(t)$$
+
+Use tuned physical presets per asset class (integrated via fixed-timestep semi-implicit Euler at `120 Hz` substeps):
+- **Terrain Mound Rise**: `k = 190`, `c = 16` — smooth buoyant rise from `Y = -1.2` to target height with a gentle `6%` crest overshoot and soft settle over `320ms`, triggering white coastal spray droplets.
+- **Houses, Towers, Roofs & Bridges (Elastic Pop-In)**: `k = 320`, `c = 17` (damping ratio $\zeta \approx 0.47$). Initialize spawn scale at `(1.18, 0.05, 1.18)` with upward vertical velocity impulse `v_y = +9.5`. The building shoots upward, overshoots vertically to `(0.91, 1.22, 0.91)` (volume-preserving squash-and-stretch), dips briefly to `(1.06, 0.94, 1.06)`, and settles crisply to `(1.0, 1.0, 1.0)` over `340ms`.
+- **Trees, Bushes & Rocks**: `k = 280`, `c = 14` ($\zeta \approx 0.42$) with an added randomized initial angular tilt impulse (`±5.5°` around X/Z base pivot) so freshly planted pine and cherry blossom trees spring up and sway/wobble excitedly like elastic storybook miniatures before settling.
+
+### 6.3 Contextual Neighbor Shake & Structural Ripple Propagation
+Whenever a player paints, upgrades, or erases a tile at grid coordinate $(gx, gz)$, propagate a physical **tactile shake wave** outward across neighboring assets within a `2.5`-tile radius with distance-based delay (`delay = dist * 35ms`):
+- **Neighbor Wobble Impulse**: Apply an angular rotational impulse away from the painted epicenter (`tiltAmplitude = 3.5° * exp(-dist * 0.7)`) and a micro vertical bounce (`scaleY = 1.0 + 0.07 * exp(-dist * 0.7)`) to neighboring cottages, trees, walls, and docks.
+- **Architectural Morph Shake**: When placing a new building tile causes an adjacent hut to upgrade into a multi-story Tudor house, or causes castle roofs to merge and re-pitch into a unified palace roofline, trigger a fresh spring squash-and-stretch burst (`scaleY -> 1.16`) paired with a radial puff of cream-white construction dust clouds and `8–16` tiny floating golden-white sparkle motes rising gently upward (`0.6 units/sec`, fading over `1.4s`).
+
+### 6.4 Continuous Environmental Micro-Motion
+Ensure the diorama never sits frozen for a single frame:
+- **Traveling Wind Waves**: Drive a world-space 2D scrolling Simplex wind field (`windDir = normalize(0.8, 0.45)`, speed `1.6`) inside vertex shaders for all grass blades (tip-weighted bending proportional to `uv.y^2`), tree leaf clusters (gentle rhythmic canopy sway), and palace banners (high-frequency sinusoidal cloth ripple traveling down the banner length).
+- **Cursor Wind Parting**: Pass the active 3D cursor world position as a shader uniform (`uCursorPos`, `uCursorVelocity`) so nearby grass blades physically bend and ripple radially outward away from the moving chalk wireframe.
+
+---
+
+## 7. PROCEDURAL CONTEXTUAL ARCHITECTURE & AUTO-EVOLUTION GRAMMAR
+Implement a deterministic Wave-Function-inspired contextual rule solver running over each dirty `5 × 5` cell neighborhood whenever the player paints or erases. Buildings, bridges, docks, walls, and plazas must organically evolve without requiring the player to manually rotate pieces or select individual sub-meshes.
+
+### 7.1 Four-Tier Architectural Evolution System
+1. **Tier 1 — Coastal Shacks & Woodland Cabins**:
+   - Triggered when painting a single isolated village cell on low shoreline sand (`H < 0.6`) or forest edge.
+   - Generates a rustic pitched-roof timber hut supported by submerged wooden stilts if overlapping water, complete with hanging fishing nets, small dock steps, barrels, and a tiny warm lantern.
+2. **Tier 2 — Half-Timbered Medieval Tudor Townhouses**:
+   - Triggered automatically when `2` or more village cells sit orthogonally adjacent, or when painting onto an existing Tier 1 hut to reinforce density.
+   - Transforms huts into richly detailed 1.5- to 3-story medieval townhouses featuring rough stone ground foundations, cream-plaster upper overhangs (jettied second floors), dark oak X-brace and vertical half-timber beams, steep slate-blue or burgundy gabled roofs with varied perpendicular ridge orientations, dormer windows, brick chimneys emitting thin curling wisps of translucent white smoke, warm amber-lit mullioned windows, flower boxes, and occasional hanging wrought-iron golden shop signs (round tavern/bakery emblems) facing adjacent cobblestone paths.
+   - **Automatic Waterfront Piers**: Any Tier 1 or Tier 2 building directly bordering open water (`H < 0.0`) automatically extends a weathered timber jetty/dock out `1.0–1.8` units into the bay, populated with stacked wooden crates, coiled ropes, mooring bollards, and bobbing wooden rowboats/sailboats.
+3. **Tier 3 — Stone Fortifications, Watchtowers & Viaducts**:
+   - Triggered by painting with the Castle/Fortification tool or raising dense structures on elevated rocky ridges (`H >= 2.2`).
+   - **Auto-Linking Walls**: Adjacent wall cells fuse seamlessly into continuous curved or angled ashlar limestone battlements with crenelated merlons, stone walkways, buttresses, and arched gatehouses whenever a dirt/cobble road intersects a wall line.
+   - **Round Watchtowers**: Isolated fortification cells, sharp wall corners, or vertical stacking automatically generate cylindrical stone towers topped with machicolations, narrow arrow-slit windows, and optional conical slate or rose-terracotta spire roofs.
+   - **Ivy-Draped Retaining Arches**: Whenever a castle wall, keep, or courtyard sits atop a steep elevation drop (`ΔH >= 1.2`), automatically extrude massive vaulted limestone retaining arches downward into the cliff/water below, procedurally festooned with lush cascading emerald ivy curtains clinging to the masonry.
+4. **Tier 4 — Interconnected Grand Palaces & Royal Keeps**:
+   - Triggered when painting contiguous clusters (`2 × 2` or larger) of castle/keep cells on terraced heights.
+   - Dynamically merges discrete towers and walls into unified multi-wing fairytale palaces with continuous intersecting rose-terracotta gabled and hipped rooflines, gilded spire finials, tall arched lancet windows glowing warmly at dusk, recessed courtyards, and long fluttering golden-yellow heraldic banners hanging cleanly along front facades.
+
+### 7.2 Roads, Arched Bridges, Plazas & Decorative Landmarks
+- **Organic Path Blending**: Painting roads carves worn ochre dirt trails through meadows and upgrades automatically to patterned stone cobblestones when flanked by `>= 2` village buildings.
+- **Automatic Arched Water Bridges**: Dragging the road tool across any water channel (`width 1` to `5` cells) automatically constructs an arched timber footbridge (or arched stone bridge in castle districts) featuring gracefully bowed plank decks, curved wooden balustrades, submerged timber support pilings with foam collars, and gentle approach ramps blending onto both riverbanks. Clear vertical headroom beneath the central arch (`>= 1.35` units) so sailboats glide seamlessly underneath!
+- **Auto-Spawning Landmarks**: Painting a `2 × 2` open cobblestone square surrounded by buildings automatically spawns a carved limestone tiered fountain with animated water jets; painting paths inside peaceful blossom gardens optionally sprouts hexagonal wooden pavilions/gazebos.
+
+---
+
+## 8. INSTANCED FLORA, REACTIVE WILDLIFE & AUTONOMOUS LIVING SIMULATION
+
+### 8.1 High-Density GPU-Instanced Flora
+- **Meadow Grass Field**: Scatter `60,000–120,000` curved multi-blade grass tuft cards across sunlit meadow tiles via GPU `InstancedMesh` with frustum-culled spatial chunks. Vary blade height (`0.18–0.42` units), lush green-yellow hue, and wind phase using deterministic spatial hashes so meadows ripple like painted velvet. Sprinkle tiny instanced wildflowers (soft lavender-violet, daisy white, buttercup yellow) in organic clusters.
+- **Three Signature Tree Archetypes**:
+  1. **Pine / Conifer (`Pine`)**: Tall tapering layered-frond evergreens (`height 2.8–4.8` units) in deep coastal pine-teal (`#295753` to `#4D8779`), clustering tightly into atmospheric misty woods along island perimeters.
+  2. **Deciduous Forest (`Forest`)**: Rounded billowing oak and birch canopies assembled from `18–32` camera-softened painterly leaf cluster cards over twisted warm-brown trunks, dappled with sunlit lime highlights (`#95C45E`) and deep mossy shade (`#335C3E`).
+  3. **Cherry Blossom (`Pink`)**: Delicate pastel sakura/blossom trees (`#F2A5B5` to `#F9CBD6`) that periodically shed slow drifting pink flower petals carried across nearby ponds, rooftops, and meadows.
+
+### 8.2 Reactive Wildlife & Charming Ambient Creatures
+- **Meadow Deer**: Automatically spawn small herds (`1–3` graceful russet-brown deer with cream bellies, delicate antlers/ears, and white bobbing tails) on peaceful open grass clearings. State machine: `GRAZE -> LOOK_UP -> IDLE_STEP -> PLAYFUL_BOUND`. **Exact Reactive Mechanic**: Whenever the player moves the chalk cursor closely over a deer or paints a boulder/terrain mound onto its occupied cell, the deer immediately startles lightly, leaps gracefully out of the brush square with a 4-legged bounding arc animation, trots `2.5–4.0` units to clear grass, pauses, and looks back calmly before resuming grazing.
+- **Fluttering Butterflies & Birds**: Spawn tiny animated two-wing white butterflies (`#FFFFFF` / `#FFF8DC`) fluttering along erratic 3D Lissajous/curl-noise paths just above wildflowers and deer, plus occasional distant seabirds gliding lazily across open bays.
+
+### 8.3 Autonomous Villagers & Maritime Traffic
+- **Tiny Stylized Villagers**: Spawn chibi-proportioned medieval townsfolk (`height ≈ 0.42` units, rounded silhouettes wearing muted ochre, forest green, crimson, and navy tunics/hoods) from house doorways. Villagers navigate the connected road/bridge/pier graph via lightweight A* pathfinding, bobbing merrily as they stroll across arched wooden bridges, gather in animated clusters on harbor piers to chat near crates, and stroll through castle courtyards.
+- **Sailboats & River Craft**: Spawn wooden sailboats with crisp triangular cream-white sails (`#F7F5EE`), tiny passenger silhouettes, and gently swaying hulls at waterfront piers. Boats follow smooth Catmull-Rom spline loops across navigable deep-water channels (`depth >= 0.45`), steering organically around island coastlines, passing cleanly beneath arched wooden bridges, bobbing sinusoidally with water swell, and etching trailing twin V-shaped white foam wakes across the sea surface.
+
+---
+
+## 9. DYNAMIC LIGHTING, TIME-OF-DAY CYCLE & POST-PROCESSING PIPELINE
+
+### 9.1 Seamless Time-of-Day Sun Control
+Provide a continuous, real-time lighting engine controlled by the bottom-right Sun orb tool, interpolating smoothly across four handcrafted storybook presets:
+1. **Morning Dew**: Soft cool-rose directional key light (`#FFE6D4`, intensity `1.75`, elevation `28°`), mint-azure sky fill (`#A8DCEF`), crisp long morning shadows, light valley mist.
+2. **Bright Fairytale Midday (Default)**: Warm sunlit cream key light (`#FFF7E6`, intensity `2.1`, elevation `52°`, azimuth `35°`), vibrant cerulean sky hemisphere (`#7EC8E3`) with soft meadow ground bounce (`#6B8E4E`), crystal-clear sparkling turquoise water.
+3. **Golden-Hour Sunset**: Rich honey-amber low-angle key light (`#FFB96B`, intensity `2.35`, elevation `18°`), warm lavender-peach atmospheric horizon fog (`#D99A7E`), dramatic elongated warm-violet shadows (`#4E4A6B`), intensified golden specular water shimmer, and automatic activation of **warm glowing village windows and clustered golden fairy-lantern/firefly light particles** twinkling softly around castle walls, tavern fronts, and harbor docks.
+4. **Cozy Storybook Twilight**: Deep twilight sapphire ambient (`#364B7A`), pale silver-blue moonlight rim (`#9AB8E8`), bright glowing warm honey-gold cottage windows (`#FFD56A`), glowing lanterns lining bridges and piers, and warm fireflies drifting over meadows.
+
+### 9.2 Shadows & Post-Processing Stack
+- **Cascaded Soft Shadows**: Render `2048×2048` (or `4096×4096` Ultra preset) Percentage-Closer Soft Shadows (PCSS/PCF) with tuned shadow bias (`-0.0004`) and normal offset to eliminate shadow acne on thin half-timber eaves while casting soft, feathered canopy shadows across roofs and pathways.
+- **Screen-Space Ambient Occlusion (SSAO)**: Apply subtle wide-radius grounded AO darkening where buildings meet soil, inside stone battlements, beneath arched viaducts, and under tree boughs.
+- **Selective Painterly Bloom**: Soft thresholded bloom (`threshold = 0.88`, `radius = 0.45`, `strength = 0.28`) specifically accentuating ocean star-glints, glowing golden windows, chalk cursor radiance, and sunset lantern clusters without washing out pastel roofs.
+- **Color Grading**: Finish with ACES Filmic tone mapping adjusted with gentle S-curve contrast and `+6%` vibrance in greens/cyans/warm golds to lock in unmistakable storybook richness.
+
+---
+
+## 10. PIXEL-ACCURATE BOTTOM DOCK UI, SUB-PALETTES & UX ERGONOMICS
+
+### 10.1 Zero-Clutter Floating Bottom Toolbar
+Keep 94% of the viewport completely unobstructed canvas. Anchor a single sleek, horizontally centered floating dock near the bottom margin (`bottom: 18px`) composed of crisp circular illustrated tool icons:
+- **Button Visual Anatomy**: Each tool is a `52px × 52px` circular medallion encased in a crisp `3px` pure white border (`#FFFFFF`), warm cream-tinted subtle interior backdrop, custom high-DPI miniature isometric illustrated icon depicting the exact asset, and a soft grounded drop shadow (`0 4px 12px rgba(18, 42, 58, 0.28)`).
+- **Hotkey Badges**: Position a tiny dark charcoal circular pill (`18px`, `#242B33` background, `#FFFFFF` bold tabular digit `1` through `9`) tucked snugly at the bottom-left/bottom-center edge of each primary brush icon.
+- **Active Selection Feedback**: When selected, the active circular button pops upward smoothly (`translateY(-7px)`, `scale(1.12)`) via a snappy spring curve and displays a subtle warm golden-white outer ring glow.
+
+### 10.2 Complete Ordered Toolset & Pop-Up Sub-Variant Rows
+Arrange the dock cleanly from left to right:
+1. **`[1]` Terrain Sculpting Brush** (isometric grass-on-earth block icon) — clicking or hovering smoothly pops up a centered horizontal sub-row of `40px` circular material swatches directly above the icon with crisp white drop-shadowed labels beneath each swatch: **`Grass`**, **`Dirt`**, **`Stone`**.
+2. **`[2]` Flora & Trees Brush** (lush tree cluster icon) — expands sub-row directly above with labeled swatches: **`Forest`** (deciduous oak), **`Pink`** (cherry blossom), **`Pine`** (tall conifer).
+3. **`[3]` Village & Housing Brush** (half-timbered cottage icon) — expands sub-row for automatic evolution or preferred architectural accent (`Cottage`, `Tudor`, `Harbor`).
+4. **`[4]` Roads, Plazas & Bridges Brush** (curving trail/bridge icon) — paints dirt paths, cobblestone town squares, and auto-arched bridges over water.
+5. **`[5]` Fortifications & Castles Brush** (crenelated stone keep/tower icon) — expands sub-row (`Wall`, `Tower`, `Palace Keep`).
+6. **`[6]` Rocks, Cliffs & Waterfalls Brush** (mossy boulder / waterfall icon) — places natural rock outcrops and elevated water springs.
+7. **`[7]` Garden & Town Props Brush** (gazebo / fountain / banner / flowerbed icon).
+8. **`[8]` Eraser / Lower Tool** (angled pastel pink-and-white eraser icon) — cleanly removes structures/trees with a reverse squash pop-out puff, or lowers terrain back beneath the ocean surface.
+9. **Undo & Redo Circular Icons** (crisp curved arrows) — full multi-step (`100+` actions) command-pattern history restoring exact terrain and architectural state smoothly.
+10. **Sun / Time-of-Day Dial Icon** (radiant warm golden sun medallion on the right) — click to cycle presets or drag radially to scrub sun azimuth and elevation smoothly in real time.
+11. **Zoom / Photo Mode & Settings Icon** (magnifying glass / gear icon at far right) — hides the entire bottom dock for clean 4K wallpaper screenshots and opens minimal performance/save controls.
+
+---
+
+## 11. PROCEDURAL AUDIO & COZY ACOUSTIC FOLEY ENGINE
+Synthesize or bundle lossless, ultra-responsive spatial audio through the Web Audio API (unlocked cleanly on first pointer interaction):
+- **Pentatonic Tactile Placement Foley**: Every terrain sculpt, building pop, or tree placement triggers a layered organic foley sound (soft resonant wooden marimba/clay "plop" for cottages, crisp hollow stone click-thud for towers and boulders, leafy whisper-brush for trees, gentle bubbly water splash for island raises and docks). When drag-painting consecutive tiles rapidly, step the foley pitch gently upward along a warm **C-Major / F-Lydian pentatonic scale** (`C5, D5, E5, G5, A5, C6`) with slight velocity-sensitive harmonic softness so rapid painting feels musical and meditative rather than repetitive.
+- **Contextual Living Soundscape**: Blend subtle camera-height-attenuated ambient layers—gentle lapping turquoise shoreline waves when near coasts, soft rushing waterfall white-noise filtered smoothly when zoomed near cascades, breezy leaf rustling over pine forests, occasional gentle birdsong, and faint distant harbor creaks.
+- **Minimalist Fairytale Score**: Play a sparse, delicate generative solo felt-piano and soft warm harp/marimba motif with generous silence between phrases, soft cathedral-hall convolution reverb, and zero harsh percussive transients.
+
+---
+
+## 12. ENTERPRISE SOFTWARE ARCHITECTURE, STATE PIPELINE & PERFORMANCE ENGINEERING
+
+### 12.1 Decoupled Modular Architecture
+Structure the TypeScript codebase with strict separation between simulation state, procedural geometry synthesis, rendering, and UI:
+- `/src/core/WorldState.ts`: Authoritative typed-array grid representation (`Float32Array` heightfield, `Uint8Array` biome/surface layers, `Uint16Array` structure/flora occupancy maps, deterministic PRNG seed per cell) enabling O(1) spatial queries and zero-GC undo/redo diff snapshots.
+- `/src/procedural/TerrainMesher.ts` & **Web Worker**: Divides the world into `16 × 16` cell terrain chunks. Only dirty chunks touched by a brushstroke rebuild their smoothed heightfield vertices, vertex normals, wet-shoreline weights, and 2D shoreline SDF textures asynchronously off the main thread in `< 4ms`.
+- `/src/procedural/ArchitectureGrammar.ts`: Pure deterministic adjacency solver evaluating 3×3/5×5 neighborhoods to emit structured `BuildingDescriptor[]`, `BridgeDescriptor[]`, `PierDescriptor[]`, and `WallDescriptor[]` lists, diffing previous vs. new descriptors so unchanged neighbors retain identity while mutated cells receive spring-pop and neighbor-shake impulses.
+- `/src/procedural/ProceduralAssetFactory.ts`: Builds clean, beveled, UV-mapped modular geometry sets (Tudor house tiers, gabled/hipped/conical roofs, stone viaduct arches, arched timber bridges, boats, deer rigs, villagers, tree leaf cards) combined with procedural offscreen-canvas painterly gouache diffuse/roughness/bump atlases.
+- `/src/simulation/SpringAnimator.ts`: High-frequency (`120 Hz`) fixed-timestep updater driving per-instance transform matrices for pop-in squash-and-stretch, neighbor wobble propagation, banner waves, and particle emitters (dust puffs, blossom petals, waterfall mist, water splashes, sunset fireflies/lantern sparks).
+- `/src/simulation/AgentsEngine.ts`: Lightweight steering and graph-navigation controller for grazing/startling deer, fluttering butterflies, road-walking villagers, and spline-following harbor sailboats.
+- `/src/rendering/ScenePipeline.ts`: Orchestrates Three.js `WebGLRenderer`, custom GLSL water/terrain/foliage/cursor shaders, shadow cascades, SSAO, selective bloom, ACES tone mapping, and dynamic pixel-ratio scaling (`Math.min(window.devicePixelRatio, 2)`).
+- `/src/ui/BottomDock.tsx`: Thin, memoized React overlay bound via lightweight store subscriptions so zero React re-renders occur during 60 FPS canvas painting.
+
+### 12.2 Strict Performance, Persistence & QA Acceptance Criteria
+- **Frame Budget Guarantee**: Maintain a locked `60 FPS` (`<= 16.6ms` total frame time, `< 120` WebGL draw calls) even on a densely built kingdom containing `250+` buildings, `400+` trees, `80,000+` grass blades, `40+` active villagers/boats/deer, and multiple cascading waterfalls through strict `InstancedMesh` batching, texture atlasing, and chunked frustum culling.
+- **Zero-Loss World Serialization**: Include instant JSON/gzipped Base64 save/load and localStorage autosave capturing the complete seed, heightfield deltas, painted cells, and time-of-day state so kingdoms reload identically down to the exact roof gable orientation and flower placement.
+- **Enterprise Verification Checklist**: Confirm zero z-fighting on merged castle walls or roofs; zero cursor clipping on steep cliffs; zero floating buildings or unanchored bridge ends; smooth non-blocking painting during rapid continuous drags; effortless deer-scattering collision response; seamless square-to-oval cursor morph; crisp concentric shoreline water foam around every newly raised island; and pixel-clean 4K UI alignment across desktop and high-DPI displays.

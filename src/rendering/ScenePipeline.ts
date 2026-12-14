@@ -1,0 +1,962 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+import { WorldState, HALF_WORLD } from '../core/WorldState';
+import {
+  CellContent,
+  SerializedWorld,
+  TimePreset,
+  ToolSelection,
+} from '../core/types';
+import { clamp } from '../core/noise';
+import { createPainterlyTextures, PainterlyTextureLibrary } from './PainterlyTextures';
+import { TerrainSystem } from './TerrainSystem';
+import { WaterSystem } from './WaterSystem';
+import { ChalkCursor } from './ChalkCursor';
+import { solveArchitectureLayout } from '../procedural/ArchitectureGrammar';
+import { ProceduralAssetFactory } from '../procedural/ProceduralAssetFactory';
+import { SpringAnimator, SpringPreset } from '../simulation/SpringAnimator';
+import { ParticleSystem } from '../simulation/ParticleSystem';
+import { AgentsEngine } from '../simulation/AgentsEngine';
+import { AudioEngine } from '../audio/AudioEngine';
+
+export interface SceneCallbacks {
+  onHistoryChange: (canUndo: boolean, canRedo: boolean) => void;
+  onTimeChange: (timeOfDay: number, preset: TimePreset) => void;
+}
+
+const TIME_PRESETS: Record<TimePreset, number> = {
+  morning: 0.22,
+  midday: 0.46,
+  sunset: 0.74,
+  twilight: 0.94,
+};
+
+function detectSoftwareGl(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class ScenePipeline {
+  private container: HTMLElement;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+
+  private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private fog: THREE.Fog;
+
+  // Lightweight planar water reflection pass (renders mirrored above-water world into 512px target)
+  private reflectTarget: THREE.WebGLRenderTarget | null = null;
+  private reflectCamera: THREE.PerspectiveCamera;
+  private reflectMatrix = new THREE.Matrix4();
+  private reflectClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.05);
+  private frameCounter = 0;
+
+  private textures: PainterlyTextureLibrary;
+  private world: WorldState;
+  private terrain: TerrainSystem;
+  private water: WaterSystem;
+  private cursor: ChalkCursor;
+  private factory: ProceduralAssetFactory;
+  private springs: SpringAnimator;
+  private particles: ParticleSystem;
+  private agents: AgentsEngine;
+  public readonly audio: AudioEngine;
+
+  private propsRoot = new THREE.Group();
+  private activeMeshes = new Map<string, { mesh: THREE.Object3D; gx: number; gz: number }>();
+
+  // Critically damped axonometric telephoto camera state
+  private camTarget = new THREE.Vector3(1.2, 0.5, 1.2);
+  private camTargetGoal = new THREE.Vector3(1.2, 0.5, 1.2);
+  private camYaw = Math.PI * 0.25;
+  private camYawGoal = Math.PI * 0.25;
+  private camPitch = THREE.MathUtils.degToRad(39);
+  private camDist = 38;
+  private camDistGoal = 38;
+
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+  private seaPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private rayHit = new THREE.Vector3();
+
+  private isPainting = false;
+  private isPanning = false;
+  private isOrbiting = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private lastPaintedCellKey = '';
+  private lastPaintedGx = -1;
+  private lastPaintedGz = -1;
+  private hoverWorldPos: THREE.Vector3 | null = null;
+  private keysHeld = new Set<string>();
+
+  private toolSelection: ToolSelection = {
+    tool: 'terrain',
+    terrainVariant: 'grass',
+    floraVariant: 'forest',
+    villageVariant: 'auto',
+    castleVariant: 'auto',
+    rockVariant: 'boulder',
+    propVariant: 'gazebo',
+  };
+
+  private timeOfDay = 0.46;
+  private timeOfDayGoal = 0.46;
+  private callbacks: SceneCallbacks;
+
+  private clock = new THREE.Clock();
+  private elapsedTime = 0;
+  private frameId = 0;
+  private disposed = false;
+  private autosaveTimer = 0;
+
+  private _sunDir = new THREE.Vector3();
+  private _skyColor = new THREE.Color();
+  private _groundColor = new THREE.Color();
+  private _keyColor = new THREE.Color();
+  private _fogColor = new THREE.Color();
+  private _forward = new THREE.Vector3();
+  private _right = new THREE.Vector3();
+
+  constructor(container: HTMLElement, callbacks: SceneCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+
+    // Crisp MSAA WebGL2 renderer with zero bloom wash-out for authentic matte storybook gouache
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5)
+    );
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#A8D5DC');
+    this.fog = new THREE.Fog('#A8D5DC', 112, 268);
+    this.scene.fog = this.fog;
+
+    // Subtle studio environment reflection (low intensity so matte gouache surfaces NEVER glow!)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.16;
+    pmrem.dispose();
+
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || window.innerHeight;
+    this.camera = new THREE.PerspectiveCamera(24, w / h, 0.5, 450);
+    this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.5, 450);
+
+    if (!this.isSoftwareGl) {
+      this.reflectTarget = new THREE.WebGLRenderTarget(512, 512, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+    }
+
+    // High-key pastel storybook lighting: warm sun + strong airy sky/meadow bounce (zero pure black shadows!)
+    this.hemiLight = new THREE.HemisphereLight('#9ED8FF', '#8FA876', 0.92);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight('#FFF0D4', 1.32);
+    this.keyLight.position.set(34, 46, 26);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 5;
+    this.keyLight.shadow.camera.far = 140;
+    const d = 34;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.00045;
+    this.keyLight.shadow.normalBias = 0.028;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight('#B9DCF2', 0.24);
+    this.rimLight.position.set(-28, 22, -26);
+    this.scene.add(this.rimLight);
+
+    // Initialize subsystems
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createPainterlyTextures(maxAniso);
+    this.world = new WorldState();
+    this.terrain = new TerrainSystem(this.textures);
+    this.water = new WaterSystem();
+    if (this.reflectTarget) {
+      this.water.setReflectionTexture(this.reflectTarget.texture);
+    }
+    this.cursor = new ChalkCursor();
+    this.factory = new ProceduralAssetFactory(this.textures);
+    this.springs = new SpringAnimator();
+    this.particles = new ParticleSystem(this.textures);
+    this.agents = new AgentsEngine();
+    this.audio = new AudioEngine();
+
+    this.scene.add(this.terrain.group);
+    this.scene.add(this.water.mesh);
+    this.scene.add(this.propsRoot);
+    this.scene.add(this.particles.points);
+    this.scene.add(this.agents.group);
+    this.scene.add(this.cursor.group);
+
+    const restored = this.world.loadFromLocalStorage();
+    if (restored.loaded) {
+      this.timeOfDay = restored.timeOfDay;
+      this.timeOfDayGoal = restored.timeOfDay;
+    } else {
+      this.world.loadStarterIsland();
+    }
+
+    this.rebuildWorldVisuals(false);
+    this.applyLighting(this.timeOfDay);
+    this.updateCameraTransform();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.attachEvents();
+    this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+    this.callbacks.onTimeChange(this.timeOfDay, this.getNearestTimePreset(this.timeOfDay));
+
+    this.tick();
+  }
+
+  public setToolSelection(sel: ToolSelection): void {
+    this.toolSelection = { ...sel };
+    this.audio.unlock();
+    this.audio.playFoley('ui');
+  }
+
+  public setTimePreset(preset: TimePreset): void {
+    this.timeOfDayGoal = TIME_PRESETS[preset];
+    this.audio.unlock();
+    this.audio.playFoley('ui');
+    this.callbacks.onTimeChange(this.timeOfDayGoal, preset);
+  }
+
+  public cycleTimePreset(): void {
+    const order: TimePreset[] = ['morning', 'midday', 'sunset', 'twilight'];
+    const current = this.getNearestTimePreset(this.timeOfDayGoal);
+    const next = order[(order.indexOf(current) + 1) % order.length];
+    this.setTimePreset(next);
+  }
+
+  public setTimeOfDayContinuous(t: number): void {
+    this.timeOfDayGoal = clamp(t, 0.05, 0.98);
+    this.callbacks.onTimeChange(this.timeOfDayGoal, this.getNearestTimePreset(this.timeOfDayGoal));
+  }
+
+  public getNearestTimePreset(t: number): TimePreset {
+    if (t < 0.34) return 'morning';
+    if (t < 0.62) return 'midday';
+    if (t < 0.84) return 'sunset';
+    return 'twilight';
+  }
+
+  public undo(): void {
+    this.audio.unlock();
+    if (this.world.undo()) {
+      this.audio.playFoley('erase');
+      this.rebuildWorldVisuals(false);
+      this.world.saveToLocalStorage(this.timeOfDayGoal);
+      this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+    }
+  }
+
+  public redo(): void {
+    this.audio.unlock();
+    if (this.world.redo()) {
+      this.audio.playFoley('village');
+      this.rebuildWorldVisuals(true);
+      this.world.saveToLocalStorage(this.timeOfDayGoal);
+      this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+    }
+  }
+
+  public loadPreset(kind: 'starter' | 'kingdom' | 'ocean'): void {
+    this.audio.unlock();
+    this.audio.playFoley('splash');
+    if (kind === 'ocean') {
+      this.world.clearToOcean();
+      this.camDistGoal = 38;
+      this.camTargetGoal.set(0, 0.5, 0);
+    } else if (kind === 'kingdom') {
+      this.world.loadGrandKingdomPreset();
+      this.camDistGoal = 48;
+      this.camTargetGoal.set(-1.5, 0.9, 0.5);
+    } else {
+      this.world.loadStarterIsland();
+      this.camDistGoal = 38;
+      this.camTargetGoal.set(1.2, 0.5, 1.2);
+    }
+    this.clearAllPropMeshes();
+    this.rebuildWorldVisuals(true);
+    this.world.saveToLocalStorage(this.timeOfDayGoal);
+    this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+  }
+
+  public zoomStep(delta: number): void {
+    this.camDistGoal = clamp(this.camDistGoal + delta, 12, 105);
+  }
+
+  public exportWorldJson(): string {
+    return JSON.stringify(this.world.serialize(this.timeOfDayGoal), null, 2);
+  }
+
+  public importWorldJson(json: string): boolean {
+    try {
+      const parsed = JSON.parse(json) as SerializedWorld;
+      const t = this.world.deserialize(parsed);
+      this.timeOfDay = t;
+      this.timeOfDayGoal = t;
+      this.clearAllPropMeshes();
+      this.rebuildWorldVisuals(true);
+      this.world.saveToLocalStorage(t);
+      this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+      this.callbacks.onTimeChange(t, this.getNearestTimePreset(t));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public captureScreenshot(): string {
+    const prevVis = this.cursor.group.visible;
+    this.cursor.group.visible = false;
+    this.renderReflectionPass();
+    this.renderer.render(this.scene, this.camera);
+    const url = this.renderer.domElement.toDataURL('image/png');
+    this.cursor.group.visible = prevVis;
+    return url;
+  }
+
+  private renderReflectionPass(): void {
+    if (!this.reflectTarget) return;
+
+    this.reflectCamera.fov = this.camera.fov;
+    this.reflectCamera.aspect = this.camera.aspect;
+    this.reflectCamera.near = this.camera.near;
+    this.reflectCamera.far = this.camera.far;
+    this.reflectCamera.position.set(this.camera.position.x, -this.camera.position.y, this.camera.position.z);
+    this.reflectCamera.up.set(0, 1, 0);
+    this.reflectCamera.lookAt(this.camTarget.x, -this.camTarget.y, this.camTarget.z);
+    this.reflectCamera.updateProjectionMatrix();
+    this.reflectCamera.updateMatrixWorld();
+
+    this.reflectMatrix.multiplyMatrices(
+      this.reflectCamera.projectionMatrix,
+      this.reflectCamera.matrixWorldInverse
+    );
+    this.water.setReflectionMatrix(this.reflectMatrix);
+
+    const prevWaterVis = this.water.mesh.visible;
+    const prevCursorVis = this.cursor.group.visible;
+    const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+
+    this.water.mesh.visible = false;
+    this.cursor.group.visible = false;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.clippingPlanes = [this.reflectClipPlane];
+
+    this.renderer.setRenderTarget(this.reflectTarget);
+    this.renderer.clear();
+    this.renderer.render(this.scene, this.reflectCamera);
+    this.renderer.setRenderTarget(null);
+
+    this.renderer.clippingPlanes = [];
+    this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+    this.water.mesh.visible = prevWaterVis;
+    this.cursor.group.visible = prevCursorVis;
+  }
+
+  private clearAllPropMeshes(): void {
+    for (const entry of this.activeMeshes.values()) {
+      this.propsRoot.remove(entry.mesh);
+    }
+    this.activeMeshes.clear();
+    this.springs.clear();
+  }
+
+  private rebuildWorldVisuals(animateNew: boolean, epicenterGx?: number, epicenterGz?: number): void {
+    this.terrain.rebuildFromWorld(this.world);
+    this.water.updateShorelineSDF(this.world);
+
+    const layout = solveArchitectureLayout(this.world);
+    const nextIds = new Set<string>();
+
+    const syncItem = (
+      id: string,
+      gx: number,
+      gz: number,
+      preset: SpringPreset,
+      createFn: () => THREE.Group,
+      burstPos?: { x: number; y: number; z: number }
+    ) => {
+      nextIds.add(id);
+      if (!this.activeMeshes.has(id)) {
+        const mesh = createFn();
+        this.propsRoot.add(mesh);
+        this.activeMeshes.set(id, { mesh, gx, gz });
+        this.springs.register(id, mesh, gx, gz, preset, animateNew);
+        if (animateNew && burstPos) {
+          this.particles.emitPlacementBurst(burstPos.x, burstPos.y, burstPos.z, false);
+        }
+      }
+    };
+
+    for (const b of layout.buildings) {
+      syncItem(b.id, b.gx, b.gz, 'building', () => this.factory.createBuildingMesh(b), b);
+    }
+    for (const br of layout.bridges) {
+      syncItem(br.id, br.gx, br.gz, 'bridge', () => this.factory.createBridgeMesh(br), br);
+    }
+    for (const p of layout.piers) {
+      syncItem(p.id, p.gx, p.gz, 'bridge', () => this.factory.createPierMesh(p), p);
+    }
+    for (const t of layout.trees) {
+      syncItem(t.id, t.gx, t.gz, 'tree', () => this.factory.createTreeMesh(t), t);
+    }
+    for (const r of layout.rocks) {
+      syncItem(r.id, r.gx, r.gz, 'rock', () => this.factory.createRockMesh(r), r);
+    }
+    for (const pr of layout.props) {
+      syncItem(pr.id, pr.gx, pr.gz, 'building', () => this.factory.createPropMesh(pr), pr);
+    }
+    for (const wf of layout.waterfalls) {
+      syncItem(wf.id, wf.gx, wf.gz, 'rock', () => this.factory.createWaterfallMesh(wf));
+    }
+
+    for (const [id, entry] of this.activeMeshes.entries()) {
+      if (!nextIds.has(id)) {
+        this.propsRoot.remove(entry.mesh);
+        this.springs.unregister(id);
+        this.activeMeshes.delete(id);
+      }
+    }
+
+    if (animateNew && epicenterGx !== undefined && epicenterGz !== undefined) {
+      this.springs.triggerNeighborShake(epicenterGx, epicenterGz, 1.0);
+    }
+
+    this.particles.syncEmitters(layout);
+    this.agents.syncWithWorld(this.world, layout);
+  }
+
+  private applyPaintAtCell(gx: number, gz: number, isInitialClick: boolean): void {
+    if (!this.world.inBounds(gx, gz)) return;
+    this.lastPaintedGx = gx;
+    this.lastPaintedGz = gz;
+
+    const sel = this.toolSelection;
+    const wp = this.world.cellToWorld(gx, gz);
+    let changed = false;
+    let raisedFromSea = false;
+
+    if (sel.tool === 'terrain') {
+      const res = this.world.paintTerrain(gx, gz, sel.terrainVariant, isInitialClick);
+      changed = res.changed;
+      raisedFromSea = res.raisedFromSea;
+      if (changed) {
+        this.audio.playFoley(raisedFromSea ? 'splash' : 'terrain');
+      }
+    } else if (sel.tool === 'eraser') {
+      const res = this.world.eraseCell(gx, gz);
+      changed = res.changed;
+      if (changed) {
+        this.audio.playFoley('erase');
+        const y = Math.max(0.1, this.world.sampleHeight(wp.x, wp.z));
+        this.particles.emitPlacementBurst(wp.x, y, wp.z, res.loweredTerrain);
+      }
+    } else {
+      let content = CellContent.Empty;
+      let foley: 'tree' | 'village' | 'castle' | 'road' | 'rock' = 'village';
+
+      if (sel.tool === 'flora') {
+        content =
+          sel.floraVariant === 'pine'
+            ? CellContent.TreePine
+            : sel.floraVariant === 'pink'
+            ? CellContent.TreePink
+            : CellContent.TreeForest;
+        foley = 'tree';
+      } else if (sel.tool === 'village') {
+        content =
+          sel.villageVariant === 'tudor'
+            ? CellContent.VillageTudor
+            : sel.villageVariant === 'harbor'
+            ? CellContent.VillageHarbor
+            : CellContent.VillageAuto;
+        foley = 'village';
+      } else if (sel.tool === 'road') {
+        content = CellContent.Road;
+        foley = 'road';
+      } else if (sel.tool === 'castle') {
+        content =
+          sel.castleVariant === 'tower'
+            ? CellContent.CastleTower
+            : sel.castleVariant === 'palace'
+            ? CellContent.CastlePalace
+            : CellContent.CastleAuto;
+        foley = 'castle';
+      } else if (sel.tool === 'rock') {
+        content = sel.rockVariant === 'spring' ? CellContent.Spring : CellContent.Rock;
+        foley = 'rock';
+      } else if (sel.tool === 'prop') {
+        content =
+          sel.propVariant === 'fountain'
+            ? CellContent.PropFountain
+            : sel.propVariant === 'flowers'
+            ? CellContent.PropFlowers
+            : CellContent.PropGazebo;
+        foley = 'village';
+      }
+
+      const res = this.world.paintContent(gx, gz, content);
+      changed = res.changed;
+      raisedFromSea = res.raisedFromSea;
+      if (changed) {
+        this.audio.playFoley(raisedFromSea ? 'splash' : foley);
+      }
+    }
+
+    if (changed) {
+      if (raisedFromSea) {
+        this.water.emitSplashRipple(wp.x, wp.z);
+        this.particles.emitPlacementBurst(wp.x, 0.2, wp.z, true);
+      }
+      this.agents.notifyBrushInteraction(wp.x, wp.z, this.world, 2.8);
+      this.rebuildWorldVisuals(true, gx, gz);
+      this.autosaveTimer = 1.2;
+    }
+  }
+
+  private raycastWorld(clientX: number, clientY: number): THREE.Vector3 | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+
+    const hits = this.raycaster.intersectObject(this.terrain.terrainMesh, false);
+    if (hits.length > 0 && hits[0].point.y >= -0.05) {
+      return hits[0].point;
+    }
+    if (this.raycaster.ray.intersectPlane(this.seaPlane, this.rayHit)) {
+      return this.rayHit.clone();
+    }
+    return null;
+  }
+
+  private applyLighting(t: number): { sunWarmth: number; twilight: number; nightGlow: number } {
+    const sunWarmth = clamp(1.0 - Math.abs(t - 0.74) / 0.22, 0, 1);
+    const twilight = clamp((t - 0.78) / 0.16, 0, 1);
+    const morning = clamp(1.0 - Math.abs(t - 0.2) / 0.22, 0, 1);
+    // Windows stay warm leaded glass in daytime and glow cozy honey-gold ONLY at sunset/twilight!
+    const nightGlow = clamp((t - 0.66) / 0.22, 0, 1);
+
+    const elevDeg =
+      THREE.MathUtils.lerp(50, 17, Math.max(sunWarmth * 0.9, morning * 0.6)) * (1 - twilight * 0.45);
+    const azimDeg = THREE.MathUtils.lerp(-25, 115, t);
+    const elev = THREE.MathUtils.degToRad(elevDeg);
+    const azim = THREE.MathUtils.degToRad(azimDeg);
+
+    const sunDist = 62;
+    this._sunDir
+      .set(Math.cos(elev) * Math.cos(azim), Math.sin(elev), Math.cos(elev) * Math.sin(azim))
+      .normalize();
+
+    this.keyLight.position.copy(this._sunDir).multiplyScalar(sunDist).add(this.camTarget);
+    this.keyLight.target.position.copy(this.camTarget);
+    this.keyLight.target.updateMatrixWorld();
+
+    // High-key pastel storybook palette — lifted luminous slate-blue shadows, warm sunlit ivory
+    this._keyColor.set('#FFF0D4');
+    this._skyColor.set('#9ED8FF');
+    this._groundColor.set('#8FA876');
+    this._fogColor.set('#A8D5DC');
+
+    let keyIntensity = 1.32;
+    let hemiIntensity = 0.92;
+
+    if (morning > 0.01) {
+      this._keyColor.lerp(new THREE.Color('#FFE7D1'), morning);
+      this._skyColor.lerp(new THREE.Color('#B5E2F8'), morning);
+      this._groundColor.lerp(new THREE.Color('#97AE83'), morning);
+      this._fogColor.lerp(new THREE.Color('#B7DFE6'), morning);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.22, morning);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.96, morning);
+    }
+    if (sunWarmth > 0.01) {
+      this._keyColor.lerp(new THREE.Color('#F8B872'), sunWarmth);
+      this._skyColor.lerp(new THREE.Color('#DFB6A0'), sunWarmth * 0.85);
+      this._groundColor.lerp(new THREE.Color('#776A7B'), sunWarmth * 0.65);
+      this._fogColor.lerp(new THREE.Color('#EDCBA6'), sunWarmth * 0.9);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.48, sunWarmth);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.78, sunWarmth);
+    }
+    if (twilight > 0.01) {
+      this._keyColor.lerp(new THREE.Color('#9DB9E8'), twilight);
+      this._skyColor.lerp(new THREE.Color('#475E88'), twilight);
+      this._groundColor.lerp(new THREE.Color('#354663'), twilight);
+      this._fogColor.lerp(new THREE.Color('#3B4F73'), twilight);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 0.72, twilight);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.66, twilight);
+    }
+
+    this.keyLight.color.copy(this._keyColor);
+    this.keyLight.intensity = keyIntensity;
+    this.hemiLight.color.copy(this._skyColor);
+    this.hemiLight.groundColor.copy(this._groundColor);
+    this.hemiLight.intensity = hemiIntensity;
+    this.fog.color.copy(this._fogColor);
+    (this.scene.background as THREE.Color).copy(this._fogColor);
+    this.terrain.setMistColor(this._fogColor);
+
+    return { sunWarmth, twilight, nightGlow };
+  }
+
+  private updateCameraTransform(): void {
+    const horizontalDist = Math.cos(this.camPitch) * this.camDist;
+    const verticalDist = Math.sin(this.camPitch) * this.camDist;
+
+    this.camera.position.set(
+      this.camTarget.x + Math.sin(this.camYaw) * horizontalDist,
+      this.camTarget.y + verticalDist,
+      this.camTarget.z + Math.cos(this.camYaw) * horizontalDist
+    );
+    this.camera.lookAt(this.camTarget);
+  }
+
+  private attachEvents(): void {
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('wheel', this.onWheel, { passive: false });
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    dom.addEventListener('webglcontextlost', this.onContextLost);
+  }
+
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
+      this.isPanning = true;
+      return;
+    }
+    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+      this.isOrbiting = true;
+      return;
+    }
+    if (e.button !== 0) return;
+
+    const hit = this.raycastWorld(e.clientX, e.clientY);
+    if (!hit) return;
+
+    this.isPainting = true;
+    this.world.beginStroke();
+    const { gx, gz } = this.world.worldToCell(hit.x, hit.z);
+    this.lastPaintedCellKey = `${gx},${gz}`;
+    this.applyPaintAtCell(gx, gz, true);
+
+    const wp = this.world.cellToWorld(gx, gz);
+    this.hoverWorldPos = new THREE.Vector3(wp.x, hit.y, wp.z);
+    this.cursor.setState(true, wp.x, wp.z, true, this.toolSelection.tool === 'eraser');
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    if (this.isPanning) {
+      const panScale = this.camDist * 0.0014;
+      this._forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+      this._right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+      this.camTargetGoal.addScaledVector(this._right, -dx * panScale);
+      this.camTargetGoal.addScaledVector(this._forward, dy * panScale * 1.45);
+      this.clampCameraTarget();
+      return;
+    }
+
+    if (this.isOrbiting) {
+      this.camYawGoal -= dx * 0.0065;
+      return;
+    }
+
+    const hit = this.raycastWorld(e.clientX, e.clientY);
+    if (!hit) {
+      this.cursor.setState(false, 0, 0, false, false);
+      this.hoverWorldPos = null;
+      return;
+    }
+
+    const { gx, gz } = this.world.worldToCell(hit.x, hit.z);
+    if (!this.world.inBounds(gx, gz)) {
+      this.cursor.setState(false, 0, 0, false, false);
+      this.hoverWorldPos = null;
+      return;
+    }
+
+    const wp = this.world.cellToWorld(gx, gz);
+    if (!this.hoverWorldPos) this.hoverWorldPos = new THREE.Vector3();
+    this.hoverWorldPos.set(wp.x, Math.max(0, hit.y), wp.z);
+
+    this.cursor.setState(true, wp.x, wp.z, this.isPainting, this.toolSelection.tool === 'eraser');
+
+    this.agents.notifyBrushInteraction(wp.x, wp.z, this.world, 1.5);
+
+    if (this.isPainting) {
+      const key = `${gx},${gz}`;
+      if (key !== this.lastPaintedCellKey) {
+        this.lastPaintedCellKey = key;
+        this.applyPaintAtCell(gx, gz, false);
+      }
+    }
+  };
+
+  private onPointerUp = (): void => {
+    if (this.isPainting) {
+      this.isPainting = false;
+
+      // If a bridge stroke ended out in open water, automatically form a charming small grassy landing island!
+      if (
+        this.toolSelection.tool === 'road' &&
+        this.lastPaintedGx >= 0 &&
+        this.lastPaintedGz >= 0
+      ) {
+        const formedIslet = this.world.formSmallIslandsAtOpenBridgeEnds(
+          this.lastPaintedGx,
+          this.lastPaintedGz
+        );
+        if (formedIslet) {
+          const wp = this.world.cellToWorld(this.lastPaintedGx, this.lastPaintedGz);
+          this.water.emitSplashRipple(wp.x, wp.z);
+          this.particles.emitPlacementBurst(wp.x, 0.25, wp.z, true);
+          this.audio.playFoley('splash');
+          this.rebuildWorldVisuals(true, this.lastPaintedGx, this.lastPaintedGz);
+        }
+      }
+
+      this.lastPaintedCellKey = '';
+      if (this.world.commitStroke()) {
+        this.world.saveToLocalStorage(this.timeOfDayGoal);
+        this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+      }
+      if (this.hoverWorldPos) {
+        this.cursor.setState(
+          true,
+          this.hoverWorldPos.x,
+          this.hoverWorldPos.z,
+          false,
+          this.toolSelection.tool === 'eraser'
+        );
+      }
+    }
+    this.isPanning = false;
+    this.isOrbiting = false;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const factor = Math.exp(e.deltaY * 0.0012);
+    this.camDistGoal = clamp(this.camDistGoal * factor, 11, 105);
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    this.keysHeld.add(e.key.toLowerCase());
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keysHeld.delete(e.key.toLowerCase());
+  };
+
+  private clampCameraTarget(): void {
+    const limit = HALF_WORLD * 0.74;
+    this.camTargetGoal.x = clamp(this.camTargetGoal.x, -limit, limit);
+    this.camTargetGoal.z = clamp(this.camTargetGoal.z, -limit, limit);
+  }
+
+  private onResize = (): void => {
+    if (this.disposed) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    this.elapsedTime += dt;
+
+    const panSpd = this.camDist * 0.72 * dt;
+    this._forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    this._right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+
+    if (this.keysHeld.has('w') || this.keysHeld.has('arrowup')) {
+      this.camTargetGoal.addScaledVector(this._forward, panSpd);
+    }
+    if (this.keysHeld.has('s') || this.keysHeld.has('arrowdown')) {
+      this.camTargetGoal.addScaledVector(this._forward, -panSpd);
+    }
+    if (this.keysHeld.has('d') || this.keysHeld.has('arrowright')) {
+      this.camTargetGoal.addScaledVector(this._right, panSpd);
+    }
+    if (this.keysHeld.has('a') || this.keysHeld.has('arrowleft')) {
+      this.camTargetGoal.addScaledVector(this._right, -panSpd);
+    }
+    if (this.keysHeld.has('q')) {
+      this.camYawGoal += dt * 1.45;
+    }
+    if (this.keysHeld.has('e')) {
+      this.camYawGoal -= dt * 1.45;
+    }
+    this.clampCameraTarget();
+
+    const camLambda = 10.0;
+    this.camTarget.x = THREE.MathUtils.damp(this.camTarget.x, this.camTargetGoal.x, camLambda, dt);
+    this.camTarget.z = THREE.MathUtils.damp(this.camTarget.z, this.camTargetGoal.z, camLambda, dt);
+    this.camYaw = THREE.MathUtils.damp(this.camYaw, this.camYawGoal, camLambda, dt);
+    this.camDist = THREE.MathUtils.damp(this.camDist, this.camDistGoal, camLambda, dt);
+    this.timeOfDay = THREE.MathUtils.damp(this.timeOfDay, this.timeOfDayGoal, 5.5, dt);
+
+    this.updateCameraTransform();
+    const { sunWarmth, twilight, nightGlow } = this.applyLighting(this.timeOfDay);
+
+    this.terrain.update(this.elapsedTime, this.hoverWorldPos);
+    this.water.update(this.elapsedTime, this._fogColor, this._sunDir, sunWarmth, twilight);
+    this.factory.update(this.elapsedTime, nightGlow);
+    this.cursor.update(dt, this.elapsedTime, this.world);
+    this.springs.update(dt, this.elapsedTime);
+    this.particles.update(dt, this.elapsedTime, nightGlow);
+    this.agents.update(dt, this.elapsedTime, this.world);
+
+    // Gently turn any emergent windmill sails in the sea breeze
+    for (const entry of this.activeMeshes.values()) {
+      const blades = entry.mesh.userData.windmillBlades as THREE.Object3D | undefined;
+      if (blades) {
+        blades.rotation.z -= dt * 0.85;
+      }
+    }
+
+    if (this.autosaveTimer > 0) {
+      this.autosaveTimer -= dt;
+      if (this.autosaveTimer <= 0) {
+        this.world.saveToLocalStorage(this.timeOfDayGoal);
+      }
+    }
+
+    // Update planar water mirror reflection every 2nd frame for crisp reflections at 60 FPS
+    if (this.frameCounter % 2 === 0) {
+      this.renderReflectionPass();
+    }
+    this.frameCounter++;
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('wheel', this.onWheel);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    dom.removeEventListener('webglcontextlost', this.onContextLost);
+
+    this.terrain.dispose();
+    this.water.dispose();
+    this.reflectTarget?.dispose();
+    this.cursor.dispose();
+    this.factory.dispose();
+    this.particles.dispose();
+    this.agents.dispose();
+    this.textures.dispose();
+    this.audio.dispose();
+    this.renderer.dispose();
+
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}

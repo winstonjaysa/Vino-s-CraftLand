@@ -1,0 +1,326 @@
+{
+  "accessors": [
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "count": 27341,
+      "max": [
+        8.602767944335938,
+        4.683923244476318,
+        -6.717281341552734
+      ],
+      "min": [
+        -6.574643135070801,
+        -2.6849989891052246,
+        -21.803607940673828
+      ],
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "byteOffset": 328092,
+      "componentType": 5126,
+      "count": 27341,
+      "max": [
+        0.9996465444564819,
+        0.9998250007629395,
+        0.9994630217552185
+      ],
+      "min": [
+        -0.9995414614677429,
+        -0.9999508857727051,
+        -0.9997141361236572
+      ],
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 27341,
+      "max": [
+        0.9999971389770508,
+        0.9996507167816162,
+        0.9983057379722595,
+        1.0
+      ],
+      "min": [
+        -0.9998250603675842,
+        -0.9998956918716431,
+        -0.998414158821106,
+        -1.0
+      ],
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 27341,
+      "max": [
+        0.9790729880332947,
+        0.9990209937095642
+      ],
+      "min": [
+        0.0009889999637380242,
+        0.000977999996393919
+      ],
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 1,
+      "byteOffset": 218728,
+      "componentType": 5126,
+      "count": 27341,
+      "max": [
+        0.9790729880332947,
+        0.9990209937095642
+      ],
+      "min": [
+        0.0009889999637380242,
+        0.000977999996393919
+      ],
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 0,
+      "componentType": 5125,
+      "count": 138498,
+      "type": "SCALAR"
+    }
+  ],
+  "asset": {
+    "extras": {
+      "author": "Scottish Maritime Museum (https://sketchfab.com/ScottishMaritimeMuseum)",
+      "license": "CC0-1.0 (http://creativecommons.org/publicdomain/zero/1.0/)",
+      "source": "https://sketchfab.com/3d-models/model-of-pak-jute-mill-ltd-jute-boat-5b7c03fa21c74489a84c9d2d65a9d5e8",
+      "title": "Model of Pak Jute Mill Ltd Jute Boat"
+    },
+    "generator": "Sketchfab-12.67.0",
+    "version": "2.0"
+  },
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteLength": 553992,
+      "name": "floatBufferViews",
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteLength": 437456,
+      "byteOffset": 553992,
+      "byteStride": 8,
+      "name": "floatBufferViews",
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteLength": 656184,
+      "byteOffset": 991448,
+      "byteStride": 12,
+      "name": "floatBufferViews",
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteLength": 437456,
+      "byteOffset": 1647632,
+      "byteStride": 16,
+      "name": "floatBufferViews",
+      "target": 34962
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 2085088,
+      "uri": "scene.bin"
+    }
+  ],
+  "extensionsUsed": [
+    "KHR_materials_clearcoat"
+  ],
+  "images": [
+    {
+      "uri": "textures/VerdantWorks_Sketchfab_baseColor.png"
+    },
+    {
+      "uri": "textures/VerdantWorks_Sketchfab_normal.png"
+    }
+  ],
+  "materials": [
+    {
+      "doubleSided": true,
+      "extensions": {
+        "KHR_materials_clearcoat": {
+          "clearcoatFactor": 0.21988636363636363,
+          "clearcoatRoughnessFactor": 0.4259469696969697
+        }
+      },
+      "name": "VerdantWorks_Sketchfab",
+      "normalTexture": {
+        "index": 1,
+        "scale": 0.6865530303030303
+      },
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.9084269016713077
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "GoodGrid_VerdantWorks_Sketchfab_0",
+      "primitives": [
+        {
+          "attributes": {
+            "NORMAL": 1,
+            "POSITION": 0,
+            "TANGENT": 2,
+            "TEXCOORD_0": 3,
+            "TEXCOORD_1": 4
+          },
+          "indices": 5,
+          "material": 0,
+          "mode": 4
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "children": [
+        1
+      ],
+      "matrix": [
+        0.034260574728250504,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        7.607375780038895e-18,
+        -0.034260574728250504,
+        0.0,
+        0.0,
+        0.034260574728250504,
+        7.607375780038895e-18,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "name": "Sketchfab_model"
+    },
+    {
+      "children": [
+        2
+      ],
+      "matrix": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "name": "45e00b4016f94c5d8e1c49d0cc7dd475.fbx"
+    },
+    {
+      "children": [
+        3
+      ],
+      "name": "RootNode"
+    },
+    {
+      "children": [
+        4
+      ],
+      "matrix": [
+        0.49036849125507,
+        -0.015126605697210749,
+        0.8713839157250421,
+        0.0,
+        0.38777081279259656,
+        0.8992130836271011,
+        -0.202607075345382,
+        0.0,
+        -0.7804950605419584,
+        0.4372493751098123,
+        0.4468114193210412,
+        0.0,
+        -0.15515375137329102,
+        -0.141021728515625,
+        0.7195696830749512,
+        1.0
+      ],
+      "name": "GoodGrid"
+    },
+    {
+      "children": [
+        5
+      ],
+      "matrix": [
+        1.0,
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0140624046325684,
+        -0.9994616508483887,
+        14.260445594787598,
+        1.0
+      ],
+      "name": "Object_4"
+    },
+    {
+      "mesh": 0,
+      "name": "GoodGrid_VerdantWorks_Sketchfab_0"
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "Sketchfab_Scene",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "textures": [
+    {
+      "sampler": 0,
+      "source": 0
+    },
+    {
+      "sampler": 0,
+      "source": 1
+    }
+  ]
+}
