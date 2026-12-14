@@ -80,13 +80,11 @@ export const CastleIcon: React.FC = () => (
 
 export const RockWaterfallIcon: React.FC = () => (
   <svg viewBox="0 0 48 48" className="w-9 h-9" aria-hidden="true">
-    {/* Mossy boulder massif */}
-    <polygon points="9,35 15,17 27,14 39,24 38,36" fill="#8C9397" stroke="#50585D" strokeWidth="1.5" strokeLinejoin="round" />
-    <path d="M15,17 Q22,12 29,16 Q25,20 15,19 Z" fill="#6D984A" />
-    {/* Cascading cyan waterfall */}
-    <path d="M23,18 Q28,26 27,37 L33,37 Q34,26 28,18 Z" fill="#62C6D3" />
-    <line x1="26" y1="20" x2="29" y2="35" stroke="#ECFDFF" strokeWidth="1.6" strokeLinecap="round" />
-    <ellipse cx="30" cy="37" rx="6" ry="2.5" fill="#E8FCFF" />
+    {/* Mossy painterly boulder cluster */}
+    <polygon points="8,36 14,19 26,15 38,24 39,36" fill="#92999E" stroke="#535B63" strokeWidth="1.5" strokeLinejoin="round" />
+    <polygon points="25,36 30,26 39,27 42,36" fill="#7D858B" stroke="#535B63" strokeWidth="1.4" strokeLinejoin="round" />
+    <path d="M14,19 Q21,13 28,17 Q24,22 14,21 Z" fill="#7CA854" />
+    <path d="M29,26 Q34,23 39,27 Q35,29 29,28 Z" fill="#89B35E" />
   </svg>
 );
 

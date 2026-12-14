@@ -84,10 +84,6 @@ const SUB_OPTIONS: Partial<Record<ToolId, SubOption[]>> = {
     { value: 'tower', label: 'Tower' },
     { value: 'palace', label: 'Palace' },
   ],
-  rock: [
-    { value: 'boulder', label: 'Boulder' },
-    { value: 'spring', label: 'Waterfall' },
-  ],
   prop: [
     { value: 'gazebo', label: 'Gazebo' },
     { value: 'fountain', label: 'Fountain' },
@@ -101,7 +97,7 @@ const TOOL_BUTTONS: { id: ToolId; hotkey: string; title: string; icon: React.Rea
   { id: 'village', hotkey: '3', title: 'Paint Cottages & Harbors', icon: <VillageIcon /> },
   { id: 'road', hotkey: '4', title: 'Paint Roads & Bridges', icon: <RoadBridgeIcon /> },
   { id: 'castle', hotkey: '5', title: 'Build Castles & Palaces', icon: <CastleIcon /> },
-  { id: 'rock', hotkey: '6', title: 'Place Rocks & Waterfalls', icon: <RockWaterfallIcon /> },
+  { id: 'rock', hotkey: '6', title: 'Place Mossy Boulders', icon: <RockWaterfallIcon /> },
   { id: 'prop', hotkey: '7', title: 'Garden Gazebos & Fountains', icon: <PropGazeboIcon /> },
   { id: 'eraser', hotkey: '8', title: 'Erase or Lower Land', icon: <EraserIcon /> },
 ];

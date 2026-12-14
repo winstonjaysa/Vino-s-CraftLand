@@ -215,12 +215,11 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
         continue;
       }
 
-      // --- ROCKS & SPRINGS / WATERFALLS ---
+      // --- MOSSY ROCKS & BOULDERS (WATERFALLS REMOVED) ---
       if (content === CellContent.Rock || content === CellContent.Spring) {
         if (h < -0.1) continue;
-        const isSpring = content === CellContent.Spring;
         rocks.push({
-          id: `rock_${gx}_${gz}_${isSpring ? 's' : 'r'}`,
+          id: `rock_${gx}_${gz}_r`,
           gx,
           gz,
           x,
@@ -229,50 +228,8 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
           scale: 0.88 + seed * 0.36,
           rotation: seed * Math.PI * 2,
           seed,
-          isSpring,
+          isSpring: false,
         });
-
-        // If this is a mountain spring bordering a cliff drop, emit a cascading waterfall ribbon!
-        if (isSpring) {
-          let bestDrop = 0.85;
-          let bestDirX = 0;
-          let bestDirZ = 0;
-          let bestBottomY = 0;
-
-          for (const [dx, dz] of DIRS_4) {
-            const nx = gx + dx;
-            const nz = gz + dz;
-            if (!world.inBounds(nx, nz)) continue;
-            const np = world.cellToWorld(nx, nz);
-            const nh = Math.max(0.0, world.sampleHeight(np.x, np.z));
-            const drop = h - nh;
-            if (drop > bestDrop) {
-              bestDrop = drop;
-              bestDirX = dx;
-              bestDirZ = dz;
-              bestBottomY = nh;
-            }
-          }
-
-          if (bestDirX !== 0 || bestDirZ !== 0) {
-            const topOffset = world.cellSize * 0.34;
-            const botOffset = world.cellSize * 1.12;
-            waterfalls.push({
-              id: `wf_${gx}_${gz}_${bestDirX}_${bestDirZ}`,
-              gx,
-              gz,
-              topX: x + bestDirX * topOffset,
-              topY: h + 0.08,
-              topZ: z + bestDirZ * topOffset,
-              bottomX: x + bestDirX * botOffset,
-              bottomY: bestBottomY,
-              bottomZ: z + bestDirZ * botOffset,
-              dirX: bestDirX,
-              dirZ: bestDirZ,
-              width: 0.78,
-            });
-          }
-        }
         continue;
       }
 
@@ -382,7 +339,7 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
         } else if (content === CellContent.VillageHarbor && hasWaterNeighbor) {
           kind = villageNeighbors >= 1 ? 'tudor_small' : 'stilt_shack';
           stories = villageNeighbors >= 1 ? 2 : 1;
-          roofTone = villageNeighbors >= 1 ? (seed > 0.5 ? 0 : 1) : 3;
+          roofTone = villageNeighbors >= 1 ? (seed > 0.62 ? 0 : seed > 0.32 ? 3 : 2) : 3;
         } else if (content === CellContent.VillageTudor || villageNeighbors >= 1) {
           if (villageNeighbors >= 3 || (villageNeighbors >= 2 && seed > 0.55)) {
             kind = seed > 0.62 ? 'tudor_tavern' : 'tudor_tall';
@@ -391,11 +348,12 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
             kind = 'tudor_small';
             stories = 2;
           }
-          roofTone = seed > 0.45 ? 0 : 1; // slate blue or burgundy terracotta
+          // Organic mix of muted weathered roof tones: slate blue (0), dusty terracotta (1), weathered mauve (2), mossy cedar (3)
+          roofTone = seed < 0.30 ? 0 : seed < 0.58 ? 1 : seed < 0.80 ? 2 : 3;
         } else {
           kind = hasWaterNeighbor || h < 0.55 ? 'stilt_shack' : 'shack';
           stories = 1;
-          roofTone = 3;
+          roofTone = seed > 0.45 ? 3 : 0;
         }
 
         // Face road if adjacent, else face water bay, else deterministic orthogonal angle
@@ -406,13 +364,13 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
           rotation = Math.atan2(waterDirX, waterDirZ);
         }
 
-        // Check slope drop below building to add cozy stone basement plinth if perched on hill
+        // Check slope drop below building to add tall weathered stone foundation plinth + seaside pilings
         let minNeighborH = h;
         for (const [dx, dz] of DIRS_4) {
           const np = world.cellToWorld(gx + dx, gz + dz);
           minNeighborH = Math.min(minNeighborH, world.sampleHeight(np.x, np.z));
         }
-        const retainingDrop = Math.max(0, h - Math.max(-0.2, minNeighborH));
+        const retainingDrop = Math.max(hasWaterNeighbor ? 0.55 : 0, h - Math.max(-0.3, minNeighborH));
 
         buildings.push({
           id: `b_${gx}_${gz}_${kind}_${stories}`,
@@ -430,11 +388,11 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
             kind !== 'shack' &&
             kind !== 'village_church' &&
             kind !== 'village_windmill' &&
-            seed > 0.25,
+            seed > 0.22,
           hasSign: (kind === 'tudor_tavern' || (kind === 'tudor_tall' && roadDirRot >= 0)) && seed > 0.35,
-          hasBanner: false,
+          hasBanner: hasWaterNeighbor, // Flag seaside houses so they also sprout wooden pilings down into the water!
           retainingDrop,
-          wallMask: 0,
+          wallMask: hasWaterNeighbor ? 1 : 0,
         });
 
         // Automatic waterfront timber pier extending into adjacent open sea!
@@ -455,7 +413,7 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
         continue;
       }
 
-      // --- CASTLES, WATCHTOWERS, WALLS & GRAND PALACES (TIER 3 & TIER 4) ---
+      // --- UNIFIED TERRACED CASTLES, VAULTED WALLS, PITCHED KEEP HALLS & SPARSE SLENDER SPIRES ---
       if (world.isCastleContent(content)) {
         if (h < -0.1) continue;
 
@@ -477,49 +435,61 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
           }
         }
 
-        // Check if part of a 2x2 contiguous castle cluster -> evolve into Tier 4 Grand Palace!
+        // Check if part of a 2x2 contiguous castle cluster -> unified pitched stone palace hall!
         const isIn2x2 =
           thisIsCastle2x2(world, gx, gz) ||
           thisIsCastle2x2(world, gx - 1, gz) ||
           thisIsCastle2x2(world, gx, gz - 1) ||
           thisIsCastle2x2(world, gx - 1, gz - 1);
 
-        let kind: BuildingKind = 'castle_tower';
+        // Keep round spire towers sparse & dramatic (never scatter 15 identical cylinders!)
+        const hasNearbyTower = buildings.some(
+          (b) => b.kind === 'castle_tower' && Math.hypot(b.gx - gx, b.gz - gz) < 2.6
+        );
+
+        let kind: BuildingKind = 'palace_wing';
         let stories = 2;
 
-        if (content === CellContent.CastleTower) {
+        if (content === CellContent.CastleTower && !hasNearbyTower) {
           kind = 'castle_tower';
           stories = 3;
         } else if (content === CellContent.CastlePalace || isIn2x2) {
           kind = castleNeighbors >= 3 || content === CellContent.CastlePalace ? 'palace_keep' : 'palace_wing';
           stories = kind === 'palace_keep' ? 3 : 2;
         } else if (castleNeighbors === 0) {
-          kind = 'castle_tower';
-          stories = 3;
+          // Solo castle tile becomes a slender watchtower if none nearby, else a pitched stone keep hall
+          kind = hasNearbyTower ? 'palace_wing' : 'castle_tower';
+          stories = hasNearbyTower ? 2 : 3;
         } else if (roadNeighbor && (wallMask === 5 || wallMask === 10)) {
           kind = 'castle_gate';
           stories = 2;
-        } else if (castleNeighbors === 2 && wallMask !== 5 && wallMask !== 10) {
-          // Corner between two perpendicular walls -> automatic round bastion tower!
+        } else if (castleNeighbors === 2 && wallMask !== 5 && wallMask !== 10 && !hasNearbyTower && seed > 0.52) {
+          // Only occasional corner turns into a tall slender spire tower
           kind = 'castle_tower';
           stories = 3;
+        } else if (castleNeighbors >= 2 && seed > 0.45) {
+          kind = 'palace_wing';
+          stories = 2;
         } else {
           kind = 'castle_wall';
           stories = 2;
         }
 
-        // Compute cliff retaining drop for vaulted ivy-draped retaining arches
+        // Compute cliff retaining drop for tall vaulted stone viaduct arches & ivy curtains
         let minNeighborH = h;
         for (const [dx, dz] of DIRS_4) {
           const np = world.cellToWorld(gx + dx, gz + dz);
           minNeighborH = Math.min(minNeighborH, world.sampleHeight(np.x, np.z));
         }
-        const retainingDrop = Math.max(0, h - Math.max(-0.4, minNeighborH));
+        const retainingDrop = Math.max(0.4, h - Math.max(-0.45, minNeighborH));
 
         const rotation =
           kind === 'castle_gate' && wallMask === 5
             ? Math.PI / 2
             : Math.floor(seed * 4) * (Math.PI / 2);
+
+        // Weathered castle roof palette: muted mauve (2), dusty terracotta (1), slate blue (0)
+        const castleRoofTone = seed < 0.45 ? 1 : seed < 0.80 ? 2 : 0;
 
         buildings.push({
           id: `c_${gx}_${gz}_${kind}_${wallMask}`,
@@ -530,12 +500,12 @@ export function solveArchitectureLayout(world: WorldState): ArchitectureLayout {
           z,
           kind,
           rotation,
-          roofTone: 2, // rose terracotta palace roof
+          roofTone: castleRoofTone,
           stories,
           seed,
-          hasChimney: false,
+          hasChimney: kind === 'palace_keep' && seed > 0.4,
           hasSign: false,
-          hasBanner: kind === 'palace_keep' || kind === 'palace_wing' || (kind === 'castle_tower' && seed > 0.45),
+          hasBanner: kind === 'palace_keep' || (kind === 'castle_tower' && seed > 0.35),
           retainingDrop,
           wallMask,
         });

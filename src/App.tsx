@@ -188,13 +188,9 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#A8D5DC]">
+    <main className="relative h-screen w-screen overflow-hidden bg-[#3B8EA8]">
       {/* Dedicated isolated WebGL canvas container */}
       <div ref={canvasMountRef} className="h-full w-full cursor-crosshair" />
-
-      {/* Subtle storybook diorama edge framing & whisper-light watercolor grain */}
-      <div className="pointer-events-none fixed inset-0 z-10 diorama-frame" />
-      <div className="pointer-events-none fixed inset-0 z-10 paper-grain opacity-45" />
 
       {/* Minimal non-blocking feedback toast */}
       {toast && (

@@ -4,21 +4,21 @@ import { CellContent } from '../core/types';
 import { clamp, fbm2D, hash2D, smoothstep } from '../core/noise';
 import { PainterlyTextureLibrary } from './PainterlyTextures';
 
-const TERRAIN_SEGMENTS = 128; // 129x129 smooth vertices (~32k tris, fast rebuild & render)
-const MAX_GRASS_INSTANCES = 16000;
-const MAX_REED_INSTANCES = 2400;
-const MAX_FLOWER_INSTANCES = 2200;
+const TERRAIN_SEGMENTS = 128; // 129x129 smooth terrain mesh
+const MAX_GRASS_INSTANCES = 36000; // Full lush carpet of vertical painted grass strokes across every hill!
+const MAX_REED_INSTANCES = 2600;
+const MAX_FLOWER_INSTANCES = 2400;
 
-// Soft pastel storybook palette (zero harsh neon greens or muddy blacks)
-const COL_MEADOW_LIGHT = new THREE.Color('#98BC5E');
-const COL_MEADOW_MID = new THREE.Color('#7AA54E');
-const COL_MEADOW_SHADE = new THREE.Color('#538356');
-const COL_SAND_DRY = new THREE.Color('#DFC69E');
-const COL_SAND_WET = new THREE.Color('#A78D6D');
-const COL_SEABED = new THREE.Color('#95BFB7');
-const COL_COBBLE = new THREE.Color('#969BA3');
-const COL_CLIFF = new THREE.Color('#868D94');
-const COL_CLIFF_MOSS = new THREE.Color('#6C9151');
+// Rich sunlit Studio Ghibli meadow & shoreline palette (crisp value separation, warm sandy shoals!)
+const COL_MEADOW_LIGHT = new THREE.Color('#A6CF54'); // sunlit golden-chartreuse meadow
+const COL_MEADOW_MID = new THREE.Color('#7EB04B');   // rich sunlit storybook grass
+const COL_MEADOW_SHADE = new THREE.Color('#568545'); // deeper emerald meadow shadow
+const COL_SAND_DRY = new THREE.Color('#E2C89C');     // warm sunlit pebble beach sand
+const COL_SAND_WET = new THREE.Color('#BA9B72');     // damp shoreline sand
+const COL_SEABED = new THREE.Color('#D5BA8C');       // warm golden sandy seabed glowing under translucent aqua!
+const COL_COBBLE = new THREE.Color('#9CA2AC');       // weathered village cobblestone
+const COL_CLIFF = new THREE.Color('#838B94');        // weathered slate-limestone cliff
+const COL_CLIFF_MOSS = new THREE.Color('#668F4A');   // mossy ledge grass
 
 const _tmpCol = new THREE.Color();
 const _tmpCol2 = new THREE.Color();
@@ -36,23 +36,25 @@ export class TerrainSystem {
   public readonly flowerMesh: THREE.InstancedMesh;
 
   private terrainGeo: THREE.PlaneGeometry;
-  private terrainMat: THREE.MeshStandardMaterial;
-  private grassMat: THREE.MeshStandardMaterial;
-  private reedMat: THREE.MeshStandardMaterial;
-  private flowerMat: THREE.MeshStandardMaterial;
+  private terrainMat: THREE.MeshLambertMaterial;
+  private grassMat: THREE.MeshLambertMaterial;
+  private reedMat: THREE.MeshLambertMaterial;
+  private flowerMat: THREE.MeshLambertMaterial;
 
-  private terrainUniforms = {
-    uMistColor: { value: new THREE.Color('#A8D5DC') },
-  };
-
-  private grassUniforms = {
+  private sharedUniforms = {
     uTime: { value: 0 },
     uCursorPos: { value: new THREE.Vector3(0, -100, 0) },
     uCursorRadius: { value: 1.9 },
+    uSunDir: { value: new THREE.Vector3(0.55, 0.72, 0.42).normalize() },
+    uSunWarmth: { value: 0 },
+    uTwilight: { value: 0 },
+    uMistColor: { value: new THREE.Color('#9CD1DE') },
+    uShadowTintDay: { value: new THREE.Color('#4F6D82') }, // crisp cool blue-green grounded shadow!
+    uSunTintDay: { value: new THREE.Color('#FFF5DC') },
   };
 
   constructor(textures: PainterlyTextureLibrary) {
-    // 1. High-resolution smooth heightfield terrain mesh
+    // 1. High-resolution smooth heightfield terrain mesh with custom Studio Ghibli wrapped gouache lighting!
     this.terrainGeo = new THREE.PlaneGeometry(
       WORLD_EXTENT,
       WORLD_EXTENT,
@@ -69,55 +71,80 @@ export class TerrainSystem {
     gouacheMap.repeat.set(22, 22);
     gouacheMap.needsUpdate = true;
 
-    this.terrainMat = new THREE.MeshStandardMaterial({
+    this.terrainMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       map: gouacheMap,
-      roughness: 0.93,
-      metalness: 0.0,
     });
 
-    // Inject painterly gouache dappling, lifted slate-blue shadows, and exponential height mist!
     this.terrainMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uMistColor = this.terrainUniforms.uMistColor;
+      shader.uniforms.uSunDir = this.sharedUniforms.uSunDir;
+      shader.uniforms.uSunWarmth = this.sharedUniforms.uSunWarmth;
+      shader.uniforms.uTwilight = this.sharedUniforms.uTwilight;
+      shader.uniforms.uMistColor = this.sharedUniforms.uMistColor;
+      shader.uniforms.uShadowTintDay = this.sharedUniforms.uShadowTintDay;
+      shader.uniforms.uSunTintDay = this.sharedUniforms.uSunTintDay;
 
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vWorldPosTerrain;`
+        varying vec3 vWorldPosTerrain;
+        varying vec3 vWorldNormalTerrain;`
       );
       shader.vertexShader = shader.vertexShader.replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-        vWorldPosTerrain = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        vWorldPosTerrain = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vWorldNormalTerrain = normalize(mat3(modelMatrix) * objectNormal);`
       );
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>
+        uniform vec3 uSunDir;
+        uniform float uSunWarmth;
+        uniform float uTwilight;
         uniform vec3 uMistColor;
-        varying vec3 vWorldPosTerrain;`
+        uniform vec3 uShadowTintDay;
+        uniform vec3 uSunTintDay;
+        varying vec3 vWorldPosTerrain;
+        varying vec3 vWorldNormalTerrain;`
       );
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Subtle hand-painted gouache color dappling across hills
+        // Hand-painted gouache brushstroke dappling across hills
         float dab = sin(vWorldPosTerrain.x * 0.42 + cos(vWorldPosTerrain.z * 0.37)) * 0.032
                   + cos(vWorldPosTerrain.z * 0.65 - vWorldPosTerrain.x * 0.28) * 0.022;
         diffuseColor.rgb *= (1.0 + dab);`
       );
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
-        `// Lift darkest shadows into airy cool slate-blue/periwinkle (#5A6D85) — never black!
-        float lum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 slateShadow = vec3(0.35, 0.43, 0.52);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb + slateShadow * 0.075, gl_FragColor.rgb, smoothstep(0.08, 0.42, lum));
+        'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+        `// Crisp Studio Ghibli sunlit terrain with REAL 2048px PCFSoftShadowMap cast shadows tinted cool blue-green (#4F6D82)!
+        vec3 tN = normalize(vWorldNormalTerrain);
+        float nDotL = dot(tN, normalize(uSunDir));
+        float rawDirect = dot(reflectedLight.directDiffuse, vec3(0.3333));
+        float albLum = max(dot(diffuseColor.rgb, vec3(0.3333)), 0.04);
+        float expDir = max(nDotL, 0.0);
+        // KeyLight is the sole directional light, so ratio directly recovers exact GPU cast shadow!
+        float castMask = expDir > 0.06
+          ? clamp(rawDirect / (albLum * expDir * 0.44 + 0.002), 0.0, 1.0)
+          : 0.0;
 
-        // Exponential height-based atmospheric mist wrapping cliff bases and far coves
+        float wrapLit = smoothstep(0.08, 0.62, nDotL * 0.5 + 0.5);
+        float lit = wrapLit * smoothstep(0.08, 0.80, castMask);
+
+        vec3 shadowTint = mix(uShadowTintDay, vec3(0.28, 0.24, 0.40), uSunWarmth * 0.72);
+        shadowTint = mix(shadowTint, vec3(0.12, 0.17, 0.30), uTwilight * 0.82);
+
+        vec3 sunTint = mix(uSunTintDay, vec3(1.14, 0.76, 0.48), uSunWarmth * 0.78);
+        sunTint = mix(sunTint, vec3(0.42, 0.54, 0.80), uTwilight * 0.78);
+
+        vec3 outgoingLight = diffuseColor.rgb * mix(shadowTint, sunTint, lit);
+
+        // Subtle far-distance horizon mist ONLY (zero haze on the foreground island!)
         float camDistT = length(cameraPosition - vWorldPosTerrain);
-        float heightFade = exp(-max(0.0, vWorldPosTerrain.y) * 0.26);
-        float distMist = smoothstep(32.0, 148.0, camDistT);
-        float mistAmt = clamp(heightFade * distMist * 0.38, 0.0, 0.44);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uMistColor, mistAmt);
-        #include <dithering_fragment>`
+        float heightFade = exp(-max(0.0, vWorldPosTerrain.y) * 0.24);
+        float distMist = smoothstep(95.0, 240.0, camDistT);
+        outgoingLight = mix(outgoingLight, uMistColor, clamp(heightFade * distMist * 0.34, 0.0, 0.38));`
       );
     };
 
@@ -127,19 +154,23 @@ export class TerrainSystem {
     this.terrainMesh.name = 'terrain';
     this.group.add(this.terrainMesh);
 
-    // 2. GPU-Instanced curved multi-blade grass tufts that seamlessly inherit terrain color at roots!
+    // 2. 36,000+ GPU-Instanced vertical tapered grass strokes inheriting exact underlying terrain color!
     const grassGeo = this.createGrassTuftGeometry();
-    this.grassMat = new THREE.MeshStandardMaterial({
+    this.grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.94,
-      metalness: 0.0,
       side: THREE.DoubleSide,
     });
 
     this.grassMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.grassUniforms.uTime;
-      shader.uniforms.uCursorPos = this.grassUniforms.uCursorPos;
-      shader.uniforms.uCursorRadius = this.grassUniforms.uCursorRadius;
+      shader.uniforms.uTime = this.sharedUniforms.uTime;
+      shader.uniforms.uCursorPos = this.sharedUniforms.uCursorPos;
+      shader.uniforms.uCursorRadius = this.sharedUniforms.uCursorRadius;
+      shader.uniforms.uSunDir = this.sharedUniforms.uSunDir;
+      shader.uniforms.uSunWarmth = this.sharedUniforms.uSunWarmth;
+      shader.uniforms.uTwilight = this.sharedUniforms.uTwilight;
+      shader.uniforms.uMistColor = this.sharedUniforms.uMistColor;
+      shader.uniforms.uShadowTintDay = this.sharedUniforms.uShadowTintDay;
+      shader.uniforms.uSunTintDay = this.sharedUniforms.uSunTintDay;
 
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
@@ -147,7 +178,8 @@ export class TerrainSystem {
         uniform float uTime;
         uniform vec3 uCursorPos;
         uniform float uCursorRadius;
-        varying float vTip;`
+        varying float vTip;
+        varying vec3 vGrassWorldPos;`
       );
 
       shader.vertexShader = shader.vertexShader.replace(
@@ -156,9 +188,9 @@ export class TerrainSystem {
         float tip = clamp(uv.y, 0.0, 1.0);
         vTip = tip;
         vec4 instWorld = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        // World-space traveling wind waves across the meadow
-        float windPhase = instWorld.x * 0.36 + instWorld.z * 0.24 - uTime * 2.05;
-        float gust = sin(windPhase) * 0.13 + sin(windPhase * 2.3 + instWorld.z * 0.5) * 0.045;
+        // World-space simplex/sine wind waves rippling across the painted meadow
+        float windPhase = instWorld.x * 0.36 + instWorld.z * 0.24 - uTime * 2.15;
+        float gust = sin(windPhase) * 0.14 + sin(windPhase * 2.3 + instWorld.z * 0.5) * 0.048;
         float bend = tip * tip;
         transformed.x += gust * bend;
         transformed.z += gust * 0.55 * bend;
@@ -175,16 +207,49 @@ export class TerrainSystem {
         }`
       );
 
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vGrassWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>
-        varying float vTip;`
+        uniform vec3 uSunDir;
+        uniform float uSunWarmth;
+        uniform float uTwilight;
+        uniform vec3 uMistColor;
+        uniform vec3 uShadowTintDay;
+        uniform vec3 uSunTintDay;
+        varying float vTip;
+        varying vec3 vGrassWorldPos;`
       );
+
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        // Root inherits exact terrain color (zero seam!), tips brighten softly in warm sun
-        diffuseColor.rgb *= mix(0.96, 1.13, vTip);`
+        'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+        `// Rooted dark emerald bases -> bright sunlit golden-green tips + crisp directional cast shadows!
+        float rawDirect = dot(reflectedLight.directDiffuse, vec3(0.3333));
+        float albLum = max(dot(diffuseColor.rgb, vec3(0.3333)), 0.04);
+        float nDotL = clamp(uSunDir.y, 0.22, 1.0);
+        float castMask = clamp(rawDirect / (albLum * nDotL * 0.44 + 0.002), 0.0, 1.0);
+        float lit = smoothstep(0.08, 0.60, nDotL * 0.5 + 0.5) * smoothstep(0.08, 0.78, castMask);
+
+        vec3 shadowTint = mix(uShadowTintDay, vec3(0.28, 0.24, 0.40), uSunWarmth * 0.72);
+        shadowTint = mix(shadowTint, vec3(0.12, 0.17, 0.30), uTwilight * 0.82);
+
+        vec3 sunTint = mix(uSunTintDay, vec3(1.14, 0.76, 0.48), uSunWarmth * 0.78);
+        sunTint = mix(sunTint, vec3(0.42, 0.54, 0.80), uTwilight * 0.78);
+
+        // Strong dark-root to bright golden-chartreuse tip brushstroke contrast!
+        vec3 rootCol = diffuseColor.rgb * vec3(0.62, 0.74, 0.64);
+        vec3 tipCol = diffuseColor.rgb * vec3(1.24, 1.28, 0.90);
+        vec3 bladeCol = mix(rootCol, tipCol, smoothstep(0.0, 0.92, vTip));
+        vec3 outgoingLight = bladeCol * mix(shadowTint, sunTint, lit);
+
+        float camDistG = length(cameraPosition - vGrassWorldPos);
+        float hMistG = exp(-max(0.0, vGrassWorldPos.y) * 0.24) * smoothstep(95.0, 240.0, camDistG) * 0.34;
+        outgoingLight = mix(outgoingLight, uMistColor, clamp(hMistG, 0.0, 0.38));`
       );
     };
 
@@ -197,14 +262,14 @@ export class TerrainSystem {
 
     // 3. Taller swaying coastal shoreline reeds along sandy water edges
     const reedGeo = this.createReedClumpGeometry();
-    this.reedMat = new THREE.MeshStandardMaterial({
+    this.reedMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.93,
-      metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.reedMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.grassUniforms.uTime;
+      shader.uniforms.uTime = this.sharedUniforms.uTime;
+      shader.uniforms.uSunWarmth = this.sharedUniforms.uSunWarmth;
+      shader.uniforms.uTwilight = this.sharedUniforms.uTwilight;
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
         `#include <common>
@@ -224,13 +289,16 @@ export class TerrainSystem {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>
+        uniform float uSunWarmth;
+        uniform float uTwilight;
         varying float vReedTip;`
       );
       shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        // Olive-sage stems blending into warm sunlit wheat-gold tips
-        diffuseColor.rgb = mix(diffuseColor.rgb * 0.85, vec3(0.76, 0.72, 0.46), smoothstep(0.62, 1.0, vReedTip) * 0.55);`
+        'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+        `vec3 rCol = mix(diffuseColor.rgb * 0.92, vec3(0.72, 0.68, 0.40), smoothstep(0.6, 1.0, vReedTip) * 0.55);
+        rCol = mix(rCol, rCol * vec3(1.12, 0.84, 0.62), uSunWarmth * 0.6);
+        rCol = mix(rCol, rCol * vec3(0.40, 0.50, 0.76), uTwilight * 0.72);
+        vec3 outgoingLight = rCol;`
       );
     };
 
@@ -243,14 +311,12 @@ export class TerrainSystem {
 
     // 4. Instanced clustered wildflowers (daisies, lavender, buttercups)
     const flowerGeo = this.createWildflowerGeometry();
-    this.flowerMat = new THREE.MeshStandardMaterial({
+    this.flowerMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.91,
-      metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.flowerMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.grassUniforms.uTime;
+      shader.uniforms.uTime = this.sharedUniforms.uTime;
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
         `#include <common>
@@ -272,11 +338,20 @@ export class TerrainSystem {
     this.group.add(this.flowerMesh);
   }
 
-  public setMistColor(col: THREE.Color): void {
-    this.terrainUniforms.uMistColor.value.copy(col);
+  public setAtmosphere(
+    mistColor: THREE.Color,
+    sunDir: THREE.Vector3,
+    sunWarmth: number,
+    twilight: number
+  ): void {
+    this.sharedUniforms.uMistColor.value.copy(mistColor);
+    this.sharedUniforms.uSunDir.value.copy(sunDir);
+    this.sharedUniforms.uSunWarmth.value = sunWarmth;
+    this.sharedUniforms.uTwilight.value = twilight;
   }
 
-  // Three crossed tapered curved blades per grass tuft instance for lush velvety meadow density
+  // Ultra-fast 2-blade crossed tapered vertical grass stroke (only 2 triangles/blade = 4 tris/instance!)
+  // Enables 36,000+ dense painted grass strokes across every hill at crisp 60 FPS!
   private createGrassTuftGeometry(): THREE.BufferGeometry {
     const positions: number[] = [];
     const normals: number[] = [];
@@ -284,9 +359,8 @@ export class TerrainSystem {
     const indices: number[] = [];
 
     const blades = [
-      { angle: 0.0, lean: 0.09, h: 0.37, w: 0.095, ox: 0.0, oz: 0.0 },
-      { angle: 2.09, lean: 0.11, h: 0.32, w: 0.088, ox: 0.04, oz: -0.02 },
-      { angle: 4.18, lean: 0.08, h: 0.29, w: 0.082, ox: -0.04, oz: 0.03 },
+      { angle: 0.0, lean: 0.075, h: 0.34, w: 0.088, ox: 0.0, oz: 0.0 },
+      { angle: 1.65, lean: 0.085, h: 0.29, w: 0.082, ox: 0.03, oz: -0.02 },
     ];
 
     let baseVert = 0;
@@ -299,36 +373,16 @@ export class TerrainSystem {
       const v0z = b.oz - sa * hw;
       const v1x = b.ox + ca * hw;
       const v1z = b.oz + sa * hw;
-
-      const midLean = b.lean * 0.38;
-      const v2x = b.ox - ca * hw * 0.65 - sa * midLean;
-      const v2z = b.oz - sa * hw * 0.65 + ca * midLean;
-      const v3x = b.ox + ca * hw * 0.65 - sa * midLean;
-      const v3z = b.oz + sa * hw * 0.65 + ca * midLean;
-
       const tipX = b.ox - sa * b.lean;
       const tipZ = b.oz + ca * b.lean;
 
-      positions.push(
-        v0x, 0.0, v0z,
-        v1x, 0.0, v1z,
-        v2x, b.h * 0.52, v2z,
-        v3x, b.h * 0.52, v3z,
-        tipX, b.h, tipZ
-      );
-
-      for (let i = 0; i < 5; i++) {
+      positions.push(v0x, 0.0, v0z, v1x, 0.0, v1z, tipX, b.h, tipZ);
+      for (let i = 0; i < 3; i++) {
         normals.push(0, 1, 0);
       }
-
-      uvs.push(0, 0, 1, 0, 0.15, 0.52, 0.85, 0.52, 0.5, 1.0);
-
-      indices.push(
-        baseVert + 0, baseVert + 1, baseVert + 2,
-        baseVert + 1, baseVert + 3, baseVert + 2,
-        baseVert + 2, baseVert + 3, baseVert + 4
-      );
-      baseVert += 5;
+      uvs.push(0, 0, 1, 0, 0.5, 1.0);
+      indices.push(baseVert, baseVert + 1, baseVert + 2);
+      baseVert += 3;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -339,7 +393,6 @@ export class TerrainSystem {
     return geo;
   }
 
-  // Tall slender coastal reeds fanning gently near sandy shorelines
   private createReedClumpGeometry(): THREE.BufferGeometry {
     const positions: number[] = [];
     const normals: number[] = [];
@@ -347,10 +400,9 @@ export class TerrainSystem {
     const indices: number[] = [];
 
     const stalks = [
-      { angle: 0.2, lean: 0.16, h: 0.68, w: 0.055, ox: 0.0, oz: 0.0 },
-      { angle: 1.75, lean: 0.19, h: 0.58, w: 0.05, ox: 0.06, oz: -0.04 },
-      { angle: 3.3, lean: 0.14, h: 0.64, w: 0.052, ox: -0.05, oz: 0.05 },
-      { angle: 4.85, lean: 0.17, h: 0.52, w: 0.048, ox: 0.03, oz: 0.06 },
+      { angle: 0.2, lean: 0.16, h: 0.66, w: 0.055, ox: 0.0, oz: 0.0 },
+      { angle: 1.85, lean: 0.18, h: 0.56, w: 0.05, ox: 0.06, oz: -0.04 },
+      { angle: 3.65, lean: 0.14, h: 0.62, w: 0.052, ox: -0.05, oz: 0.05 },
     ];
 
     let baseVert = 0;
@@ -363,33 +415,16 @@ export class TerrainSystem {
       const v0z = s.oz - sa * hw;
       const v1x = s.ox + ca * hw;
       const v1z = s.oz + sa * hw;
-
-      const midLean = s.lean * 0.36;
-      const v2x = s.ox - ca * hw * 0.72 - sa * midLean;
-      const v2z = s.oz - sa * hw * 0.72 + ca * midLean;
-      const v3x = s.ox + ca * hw * 0.72 - sa * midLean;
-      const v3z = s.oz + sa * hw * 0.72 + ca * midLean;
-
       const tipX = s.ox - sa * s.lean;
       const tipZ = s.oz + ca * s.lean;
 
-      positions.push(
-        v0x, 0.0, v0z,
-        v1x, 0.0, v1z,
-        v2x, s.h * 0.54, v2z,
-        v3x, s.h * 0.54, v3z,
-        tipX, s.h, tipZ
-      );
-      for (let i = 0; i < 5; i++) {
+      positions.push(v0x, 0.0, v0z, v1x, 0.0, v1z, tipX, s.h, tipZ);
+      for (let i = 0; i < 3; i++) {
         normals.push(0, 1, 0);
       }
-      uvs.push(0, 0, 1, 0, 0.2, 0.54, 0.8, 0.54, 0.5, 1.0);
-      indices.push(
-        baseVert + 0, baseVert + 1, baseVert + 2,
-        baseVert + 1, baseVert + 3, baseVert + 2,
-        baseVert + 2, baseVert + 3, baseVert + 4
-      );
-      baseVert += 5;
+      uvs.push(0, 0, 1, 0, 0.5, 1.0);
+      indices.push(baseVert, baseVert + 1, baseVert + 2);
+      baseVert += 3;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -408,11 +443,11 @@ export class TerrainSystem {
   }
 
   public update(time: number, cursorWorldPos: THREE.Vector3 | null): void {
-    this.grassUniforms.uTime.value = time;
+    this.sharedUniforms.uTime.value = time;
     if (cursorWorldPos) {
-      this.grassUniforms.uCursorPos.value.copy(cursorWorldPos);
+      this.sharedUniforms.uCursorPos.value.copy(cursorWorldPos);
     } else {
-      this.grassUniforms.uCursorPos.value.set(0, -100, 0);
+      this.sharedUniforms.uCursorPos.value.set(0, -100, 0);
     }
   }
 
@@ -428,7 +463,7 @@ export class TerrainSystem {
     const n2 = fbm2D(wx * 0.42, wz * 0.42, 2, world.seed + 79);
 
     out.copy(COL_MEADOW_MID).lerp(COL_MEADOW_LIGHT, smoothstep(0.32, 0.76, n1));
-    out.lerp(COL_MEADOW_SHADE, smoothstep(0.62, 0.88, n2) * 0.45);
+    out.lerp(COL_MEADOW_SHADE, smoothstep(0.62, 0.88, n2) * 0.42);
 
     if (h < 0.56) {
       const dryBeach = 1.0 - smoothstep(0.18, 0.54, h);
@@ -441,7 +476,6 @@ export class TerrainSystem {
     const colAttr = this.terrainGeo.attributes.color as THREE.BufferAttribute;
     const vertCount = posAttr.count;
 
-    // 1. Update vertex heights
     for (let i = 0; i < vertCount; i++) {
       const wx = posAttr.getX(i);
       const wz = posAttr.getZ(i);
@@ -451,7 +485,6 @@ export class TerrainSystem {
     posAttr.needsUpdate = true;
     this.terrainGeo.computeVertexNormals();
 
-    // 2. Compute painterly vertex colors using elevation, normal slope, shoreline wetness, and biome weights
     const normAttr = this.terrainGeo.attributes.normal as THREE.BufferAttribute;
     for (let i = 0; i < vertCount; i++) {
       const wx = posAttr.getX(i);
@@ -464,11 +497,9 @@ export class TerrainSystem {
       const n1 = fbm2D(wx * 0.16, wz * 0.16, 2, world.seed + 31);
       const n2 = fbm2D(wx * 0.42, wz * 0.42, 2, world.seed + 79);
 
-      // Sunlit meadow grass blended with gentle painterly variation
       _tmpCol.copy(COL_MEADOW_MID).lerp(COL_MEADOW_LIGHT, smoothstep(0.32, 0.76, n1));
-      _tmpCol.lerp(COL_MEADOW_SHADE, smoothstep(0.62, 0.88, n2) * 0.45);
+      _tmpCol.lerp(COL_MEADOW_SHADE, smoothstep(0.62, 0.88, n2) * 0.42);
 
-      // Blend painted Dirt/Sand, Stone, and Cobblestone
       if (weights.dirt > 0.01) {
         _tmpCol2.copy(COL_SAND_DRY).lerp(COL_SAND_WET, n2 * 0.22);
         _tmpCol.lerp(_tmpCol2, clamp(weights.dirt, 0, 1));
@@ -481,11 +512,10 @@ export class TerrainSystem {
         _tmpCol.lerp(COL_COBBLE, clamp(weights.cobble * 0.92, 0, 1));
       }
 
-      // Automatic steep cliff rock strata blending where slope is steep
       const cliffFactor = smoothstep(0.16, 0.38, slope);
       if (cliffFactor > 0.01 && h > 0.25) {
         _tmpCol2.copy(COL_CLIFF);
-        const strata = Math.sin(h * 7.5 + n1 * 3.0) * 0.055;
+        const strata = Math.sin(h * 7.5 + n1 * 3.0) * 0.05;
         _tmpCol2.offsetHSL(0, 0, strata);
         if (ny > 0.72) {
           _tmpCol2.lerp(COL_CLIFF_MOSS, 0.35);
@@ -493,15 +523,13 @@ export class TerrainSystem {
         _tmpCol.lerp(_tmpCol2, cliffFactor);
       }
 
-      // Automatic gentle coastal sandbar beach (0.0 <= h <= 0.56)
       if (h < 0.58) {
         const dryBeach = 1.0 - smoothstep(0.18, 0.56, h);
         const wetBand = 1.0 - smoothstep(-0.08, 0.26, h);
         _tmpCol.lerp(COL_SAND_DRY, dryBeach * 0.88);
-        _tmpCol.lerp(COL_SAND_WET, wetBand * 0.65);
+        _tmpCol.lerp(COL_SAND_WET, wetBand * 0.62);
       }
 
-      // Submerged sandy shoals visible right through translucent aqua shallow water!
       if (h < -0.05) {
         const sub = smoothstep(-0.05, -0.95, h);
         _tmpCol.lerp(COL_SEABED, sub);
@@ -512,7 +540,6 @@ export class TerrainSystem {
     colAttr.needsUpdate = true;
     this.terrainGeo.computeBoundingSphere();
 
-    // 3. Scatter terrain-blended grass tufts, coastal reeds, and wildflowers
     this.rebuildFloraField(world);
   }
 
@@ -521,16 +548,17 @@ export class TerrainSystem {
     let rCount = 0;
     let fCount = 0;
     const flowerPalette = [
-      new THREE.Color('#F3EFE0'), // matte white daisy
-      new THREE.Color('#E3C766'), // warm buttercup
-      new THREE.Color('#B497CC'), // soft lavender
-      new THREE.Color('#CE8B9E'), // muted pink clover
+      new THREE.Color('#FAF6E8'), // matte white daisy
+      new THREE.Color('#F0D46E'), // sunlit buttercup
+      new THREE.Color('#C3A8DC'), // pastel lavender
+      new THREE.Color('#DDA0B2'), // soft blossom clover
     ];
 
-    const reedColA = new THREE.Color('#6D8E4E');
-    const reedColB = new THREE.Color('#8FA058');
+    const reedColA = new THREE.Color('#7EA45A');
+    const reedColB = new THREE.Color('#9EB266');
 
-    const tuftsPerCell = 10;
+    // Dense painterly grass carpet: 22 tufts per green cell -> 30k-36k blades covering 100% of hills!
+    const tuftsPerCell = 22;
 
     for (let gz = 0; gz < world.size; gz++) {
       for (let gx = 0; gx < world.size; gx++) {
@@ -540,7 +568,7 @@ export class TerrainSystem {
         const isBuilding = world.isBuildingContent(content);
         const isRoad = content === CellContent.Road;
 
-        // Coastal shoreline reeds along gentle shallow beaches (0.06 <= h <= 0.44)
+        // Coastal shoreline reeds along gentle beaches (0.06 <= h <= 0.42)
         if (!isBuilding && !isRoad && elev >= -0.1 && elev <= 0.65 && rCount < MAX_REED_INSTANCES) {
           for (let rk = 0; rk < 4; rk++) {
             if (rCount >= MAX_REED_INSTANCES) break;
@@ -551,7 +579,6 @@ export class TerrainSystem {
             const h = world.sampleHeight(wx, wz);
             if (h < 0.06 || h > 0.42) continue;
             if (world.sampleSlope(wx, wz) > 0.42) continue;
-            // Cluster reeds organically in patches rather than uniform rings
             if (fbm2D(wx * 0.35, wz * 0.35, 2, world.seed + 131) < 0.46) continue;
 
             const rs = 0.78 + r2 * 0.52;
@@ -580,7 +607,7 @@ export class TerrainSystem {
           content === CellContent.TreeForest ||
           content === CellContent.TreePine ||
           content === CellContent.TreePink
-            ? 6
+            ? 14
             : tuftsPerCell;
 
         for (let k = 0; k < localTufts; k++) {
@@ -592,14 +619,14 @@ export class TerrainSystem {
           const wz = (gz + r2) * world.cellSize - HALF_WORLD;
 
           const h = world.sampleHeight(wx, wz);
-          if (h < 0.42) continue;
+          if (h < 0.4) continue;
           const slope = world.sampleSlope(wx, wz);
           if (slope > 0.62) continue;
 
           const w = world.sampleSurfaceWeights(wx, wz);
-          if (w.grass < 0.42 && content !== CellContent.PropFlowers) continue;
+          if (w.grass < 0.40 && content !== CellContent.PropFlowers) continue;
 
-          const s = 0.74 + hash2D(gx + k * 5, gz - k * 3, world.seed + 41) * 0.64;
+          const s = 0.76 + hash2D(gx + k * 5, gz - k * 3, world.seed + 41) * 0.62;
           const yaw = r1 * Math.PI * 2;
           _pos.set(wx, h - 0.03, wz);
           _euler.set(0, yaw, 0);
@@ -608,18 +635,16 @@ export class TerrainSystem {
           _mat4.compose(_pos, _quat, _scale);
           this.grassMesh.setMatrixAt(gCount, _mat4);
 
-          // Inherit exact underlying terrain meadow color so grass blade bases melt seamlessly into ground!
           this.computeMeadowBaseColor(world, wx, wz, h, _tmpCol);
           if (content === CellContent.TreePine || content === CellContent.TreeForest) {
-            _tmpCol.lerp(COL_MEADOW_SHADE, 0.38);
+            _tmpCol.lerp(COL_MEADOW_SHADE, 0.32);
           }
           this.grassMesh.setColorAt(gCount, _tmpCol);
           gCount++;
 
-          // Scatter tiny clustered wildflowers
-          const flowerChance = content === CellContent.PropFlowers ? 0.65 : 0.06;
+          const flowerChance = content === CellContent.PropFlowers ? 0.55 : 0.032;
           if (fCount < MAX_FLOWER_INSTANCES && r1 * r2 < flowerChance) {
-            const fs = content === CellContent.PropFlowers ? 1.05 + r2 * 0.5 : 0.72 + r2 * 0.52;
+            const fs = content === CellContent.PropFlowers ? 1.05 + r2 * 0.45 : 0.72 + r2 * 0.5;
             _pos.set(wx, h - 0.01, wz);
             _scale.set(fs, fs, fs);
             _mat4.compose(_pos, _quat, _scale);

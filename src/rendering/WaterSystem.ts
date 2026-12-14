@@ -42,13 +42,13 @@ export class WaterSystem {
     this.sdfTexture.wrapT = THREE.ClampToEdgeWrapping;
     this.sdfTexture.needsUpdate = true;
 
-    // 1x1 fallback reflection pixel (soft sky aqua) used when running software GL
     this.fallbackReflectTex = new THREE.DataTexture(
-      new Uint8Array([168, 213, 220, 255]),
+      new Uint8Array([185, 221, 224, 255]),
       1,
       1,
       THREE.RGBAFormat
     );
+    this.fallbackReflectTex.colorSpace = THREE.SRGBColorSpace;
     this.fallbackReflectTex.needsUpdate = true;
 
     for (let i = 0; i < MAX_RIPPLES; i++) {
@@ -66,16 +66,16 @@ export class WaterSystem {
         uReflectMap: { value: this.fallbackReflectTex },
         uReflectMatrix: { value: new THREE.Matrix4() },
         uReflectEnabled: { value: 0.0 },
-        // Translucent coastal storybook palette: pale aqua shallow -> coastal cerulean/teal deep
-        uDeepColor: { value: new THREE.Color('#3C8FA8') },
-        uMidColor: { value: new THREE.Color('#57B4C4') },
-        uShallowColor: { value: new THREE.Color('#9BE0DF') },
-        uFoamColor: { value: new THREE.Color('#EEF9FA') },
-        uGlintColor: { value: new THREE.Color('#FFFDF6') },
-        uFogColor: { value: new THREE.Color('#A8D5DC') },
-        uFogNear: { value: 112.0 },
-        uFogFar: { value: 268.0 },
-        uSunDir: { value: new THREE.Vector3(0.55, 0.72, 0.42).normalize() },
+        // Rich sunlit coastal cerulean-teal palette: #2F809E deep -> #4FA6BA mid -> translucent #94DAD4 shallow!
+        uDeepColor: { value: new THREE.Color('#2F809E') },
+        uMidColor: { value: new THREE.Color('#4FA6BA') },
+        uShallowColor: { value: new THREE.Color('#94DAD4') },
+        uFoamColor: { value: new THREE.Color('#F4FEFF') },
+        uGlintColor: { value: new THREE.Color('#FFFDF2') },
+        uFogColor: { value: new THREE.Color('#9CD1DE') },
+        uFogNear: { value: 165.0 },
+        uFogFar: { value: 360.0 },
+        uSunDir: { value: new THREE.Vector3(0.55, 0.67, 0.42).normalize() },
         uSunWarmth: { value: 0.0 },
         uTwilight: { value: 0.0 },
         uRipples: { value: this.rippleUniformArray },
@@ -143,17 +143,16 @@ export class WaterSystem {
           return v;
         }
 
-        // Delicate high-frequency sun-glint sparkles
         float starGlints(vec2 wp, float t) {
-          vec2 cellUv = wp * 0.78;
+          vec2 cellUv = wp * 0.92;
           vec2 cellId = floor(cellUv);
           vec2 cellF = fract(cellUv) - 0.5;
           float rnd = hash21(cellId);
-          vec2 jitter = (vec2(hash21(cellId + 3.1), hash21(cellId + 9.7)) - 0.5) * 0.56;
+          vec2 jitter = (vec2(hash21(cellId + 3.1), hash21(cellId + 9.7)) - 0.5) * 0.58;
           float d = length(cellF - jitter);
-          float twinkle = sin(t * (1.8 + rnd * 2.4) + rnd * 28.0) * 0.5 + 0.5;
+          float twinkle = sin(t * (2.0 + rnd * 2.6) + rnd * 28.0) * 0.5 + 0.5;
           twinkle = pow(twinkle, 6.0);
-          float dotMask = smoothstep(0.056, 0.010, d) * step(0.54, rnd);
+          float dotMask = smoothstep(0.056, 0.010, d) * step(0.46, rnd);
           return dotMask * twinkle;
         }
 
@@ -166,71 +165,66 @@ export class WaterSystem {
           float shoreDist = sdfSample.r;
           float waterDepth = sdfSample.g;
 
-          // Dual scrolling ripple fields for water surface & planar mirror distortion
-          vec2 p1 = vWorldPos.xz * vec2(0.22, 0.34) + vec2(uTime * 0.15, uTime * 0.09);
-          vec2 p2 = vWorldPos.xz * vec2(0.38, 0.23) + vec2(-uTime * 0.12, uTime * 0.13);
+          // Dual scrolling ripple fields for subtle water surface undulation & horizontal mirror distortion
+          vec2 p1 = vWorldPos.xz * vec2(0.26, 0.42) + vec2(uTime * 0.16, uTime * 0.09);
+          vec2 p2 = vWorldPos.xz * vec2(0.44, 0.25) + vec2(-uTime * 0.13, uTime * 0.14);
           float w1 = fbm(p1);
           float w2 = fbm(p2);
           float waveBlend = (w1 + w2) * 0.5;
 
-          // Beer-Lambert exponential depth color absorption (pale translucent aqua -> cerulean teal)
+          // Beer-Lambert depth absorption: translucent mint-aqua #94DAD4 -> mid #4FA6BA -> rich cerulean #2F809E
           float depthExp = 1.0 - exp(-waterDepth * 3.1);
-          vec3 col = mix(uShallowColor, uMidColor, smoothstep(0.04, 0.48, depthExp));
-          col = mix(col, uDeepColor, smoothstep(0.38, 0.96, depthExp));
+          vec3 col = mix(uShallowColor, uMidColor, smoothstep(0.04, 0.44, depthExp));
+          col = mix(col, uDeepColor, smoothstep(0.36, 0.92, depthExp));
 
-          // Subtle painterly water shimmer strokes
-          float paintStroke = smoothstep(0.52, 0.82, waveBlend);
-          col += vec3(0.04, 0.065, 0.07) * paintStroke * (1.0 - uTwilight * 0.5);
+          // Subtle painterly wave highlights across deep cerulean water
+          float paintStroke = smoothstep(0.54, 0.84, waveBlend);
+          col += vec3(0.025, 0.052, 0.062) * paintStroke * (1.0 - uTwilight * 0.5);
 
-          // Planar Mirror Reflections distorted horizontally by dual ripples & blended via Fresnel
+          // Crisp Planar Mirror Reflections (clearly visible 0.45–0.56 opacity with horizontal wavy sine-ripple distortion!)
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
           vec3 rippleN = normalize(vec3((w1 - 0.5) * 0.16, 1.0, (w2 - 0.5) * 0.16));
-          float fresnel = clamp(0.16 + 0.72 * pow(1.0 - max(dot(rippleN, viewDir), 0.0), 2.8), 0.0, 0.82);
+          float fresnel = clamp(0.32 + 0.58 * pow(1.0 - max(dot(rippleN, viewDir), 0.0), 2.1), 0.0, 0.92);
 
           if (uReflectEnabled > 0.5 && vReflectCoord.w > 0.001) {
             vec2 reflUv = (vReflectCoord.xy / vReflectCoord.w) * 0.5 + 0.5;
-            // Horizontal ripple wave shimmer matching fairytale lakeside mirror reflections
-            float hRipple = (w1 - 0.5) * 0.016 + sin(vWorldPos.z * 3.4 + uTime * 2.1 + w2 * 3.0) * 0.0042;
-            float vRipple = (w2 - 0.5) * 0.007;
+            // Distinct horizontal wavy sine-ripples matching 0:12, 0:24, 0:28, 0:36 in the video!
+            float sineWave = sin(vWorldPos.z * 5.6 + uTime * 2.6 + w2 * 3.8) * 0.0075
+                           + sin(vWorldPos.z * 11.2 - uTime * 3.4 + vWorldPos.x * 1.8) * 0.0032;
+            float hRipple = (w1 - 0.5) * 0.013 + sineWave;
+            float vRipple = (w2 - 0.5) * 0.004;
             vec2 distUv = clamp(reflUv + vec2(hRipple, vRipple), vec2(0.004), vec2(0.996));
 
-            // RenderTarget holds linear color -> convert gently to display space
             vec3 reflSample = texture2D(uReflectMap, distUv).rgb;
-            vec3 reflSrgb = pow(max(reflSample, vec3(0.0)), vec3(1.0 / 2.2));
 
-            // Fade reflections gracefully near edges of screen and far horizon
-            float edgeFade = smoothstep(0.0, 0.07, reflUv.x) * smoothstep(1.0, 0.93, reflUv.x)
-                           * smoothstep(0.0, 0.07, reflUv.y) * smoothstep(1.0, 0.93, reflUv.y);
-            float distFade = 1.0 - smoothstep(75.0, 190.0, vCamDist);
-            // Slightly clearer mirror near coves & piers so cottages/trees/boats reflect crisply
-            float coveBoost = mix(0.46, 0.62, insideBounds * (1.0 - smoothstep(0.08, 0.75, waterDepth)));
-            float reflFactor = clamp(fresnel * coveBoost * edgeFade * distFade, 0.0, 0.58);
-            col = mix(col, reflSrgb, reflFactor);
+            float edgeFade = smoothstep(0.0, 0.05, reflUv.x) * smoothstep(1.0, 0.95, reflUv.x)
+                           * smoothstep(0.0, 0.05, reflUv.y) * smoothstep(1.0, 0.95, reflUv.y);
+            float distFade = 1.0 - smoothstep(95.0, 220.0, vCamDist);
+            // Only blend strongly where an actual structure/tree/boat/island is reflected (not just empty sky mist!)
+            float skyDiff = clamp(length(reflSample - uFogColor) * 3.6, 0.0, 1.0);
+            float objectRefl = mix(0.20, 0.56, skyDiff);
+            float reflFactor = clamp(mix(0.42, 0.58, fresnel) * objectRefl * 1.45 * edgeFade * distFade, 0.0, 0.58);
+            col = mix(col, reflSample, reflFactor);
           }
 
-          // Subtle grounded contact tint right next to cliffs/quays
-          float shoreShadow = (1.0 - smoothstep(0.02, 0.18, shoreDist)) * insideBounds;
-          col *= (1.0 - shoreShadow * 0.09);
-
-          // Gentle golden-hour sun path sparkle
+          // Gentle sunlit specular shimmer
           vec3 halfV = normalize(uSunDir + viewDir);
-          float spec = pow(max(dot(rippleN, halfV), 0.0), 54.0);
-          col += mix(vec3(0.86, 0.95, 0.98), vec3(0.98, 0.76, 0.48), uSunWarmth) * spec * (0.14 + 0.30 * uSunWarmth);
+          float spec = pow(max(dot(rippleN, halfV), 0.0), 56.0);
+          col += mix(vec3(0.88, 0.98, 1.0), vec3(1.0, 0.78, 0.48), uSunWarmth) * spec * (0.14 + 0.30 * uSunWarmth);
 
-          // Thin, delicate animated concentric shoreline ripples driven by shoreDist
-          float curl = (fbm(vWorldPos.xz * 0.78 + vec2(uTime * 0.18, -uTime * 0.14)) - 0.5) * 0.065;
+          // Crisp thin animated white shoreline surf lines driven by shoreDist
+          float curl = (fbm(vWorldPos.xz * 0.85 + vec2(uTime * 0.20, -uTime * 0.16)) - 0.5) * 0.045;
           float dRing = shoreDist + curl;
 
-          float innerCollar = (1.0 - smoothstep(0.0, 0.036, shoreDist)) * insideBounds;
-          float ringWave = sin(dRing * 48.0 - uTime * 2.1);
-          float ringMask = smoothstep(0.80, 0.95, ringWave)
-                         * (1.0 - smoothstep(0.03, 0.34, shoreDist))
-                         * smoothstep(0.012, 0.042, shoreDist)
+          float innerCollar = (1.0 - smoothstep(0.0, 0.026, shoreDist)) * insideBounds;
+          float ringWave = sin(dRing * 58.0 - uTime * 2.3);
+          float ringMask = smoothstep(0.84, 0.95, ringWave)
+                         * (1.0 - smoothstep(0.02, 0.28, shoreDist))
+                         * smoothstep(0.010, 0.032, shoreDist)
                          * insideBounds;
-          float breakNoise = smoothstep(0.28, 0.66, vnoise(vWorldPos.xz * 1.05 + vec2(uTime * 0.12)));
-          float totalFoam = clamp(innerCollar * 0.68 + ringMask * breakNoise * 0.54, 0.0, 0.80);
+          float breakNoise = smoothstep(0.24, 0.62, vnoise(vWorldPos.xz * 1.15 + vec2(uTime * 0.14)));
+          float totalFoam = clamp(innerCollar * 0.76 + ringMask * breakNoise * 0.64, 0.0, 0.88);
 
-          // Expanding circular splash ripple when new islands rise
           float splashFoam = 0.0;
           for (int i = 0; i < 8; i++) {
             vec4 r = uRipples[i];
@@ -238,31 +232,33 @@ export class WaterSystem {
             if (age > 0.0 && age < 1.3 && r.w > 0.5) {
               float radius = age * 4.2;
               float dist = length(vWorldPos.xz - r.xy);
-              float ring = exp(-pow((dist - radius) * 4.2, 2.0));
+              float ring = exp(-pow((dist - radius) * 4.4, 2.0));
               float fade = 1.0 - smoothstep(0.18, 1.3, age);
               splashFoam += ring * fade;
             }
           }
-          totalFoam = clamp(totalFoam + splashFoam * 0.72, 0.0, 0.88);
+          totalFoam = clamp(totalFoam + splashFoam * 0.78, 0.0, 0.92);
           col = mix(col, uFoamColor, totalFoam);
 
-          // High-frequency sparkling sun-glint specks
+          // Crisp twinkling sunlit water sparkles
           float glint1 = starGlints(vWorldPos.xz, uTime);
-          float glint2 = starGlints(vWorldPos.xz * 1.48 + vec2(31.7, -19.3), uTime * 1.15);
-          float glints = clamp((glint1 + glint2 * 0.65) * (1.0 - totalFoam * 0.8), 0.0, 1.0);
-          glints *= (1.0 - smoothstep(68.0, 165.0, vCamDist));
-          col = mix(col, uGlintColor, glints * (0.64 - uTwilight * 0.3));
+          float glint2 = starGlints(vWorldPos.xz * 1.52 + vec2(31.7, -19.3), uTime * 1.18);
+          float glints = clamp((glint1 + glint2 * 0.7) * (1.0 - totalFoam * 0.85), 0.0, 1.0);
+          glints *= (1.0 - smoothstep(75.0, 180.0, vCamDist));
+          col = mix(col, uGlintColor, glints * (0.82 - uTwilight * 0.35));
 
-          // Clear translucent shallow water (submerged sandbars & stones clearly visible!) -> richer deep water
-          float alpha = mix(0.40, 0.94, smoothstep(0.01, 0.42, waterDepth));
-          alpha = max(alpha, totalFoam * 0.88);
+          // Genuinely translucent shallow water so submerged warm golden sandbars show through clearly!
+          float alpha = mix(0.28, 0.95, smoothstep(0.008, 0.46, waterDepth));
+          alpha = max(alpha, totalFoam * 0.92);
 
-          // Milky horizon distance mist matching terrain exponential height mist
+          // Subtle far-horizon aqua haze only way out at the distant sea edge (ZERO haze on the island!)
           float fogFactor = smoothstep(uFogNear, uFogFar, vCamDist);
           col = mix(col, uFogColor, fogFactor);
           alpha = mix(alpha, 1.0, fogFactor);
 
           gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }
       `,
     });
@@ -326,20 +322,20 @@ export class WaterSystem {
     const mid = this.material.uniforms.uMidColor.value as THREE.Color;
     const shallow = this.material.uniforms.uShallowColor.value as THREE.Color;
 
-    // Fairytale translucent aqua -> cerulean teal (never harsh midnight navy)
-    deep.set('#3C8FA8');
-    mid.set('#57B4C4');
-    shallow.set('#9BE0DF');
+    // Bright sunlit afternoon aquamarine palette matching video frames 0:00-0:38!
+    deep.set('#58A8BC');
+    mid.set('#74C5CF');
+    shallow.set('#98DFDC');
 
     if (sunWarmth > 0.01) {
-      deep.lerp(new THREE.Color('#3B738F'), sunWarmth * 0.55);
-      mid.lerp(new THREE.Color('#6DA2B0'), sunWarmth * 0.48);
-      shallow.lerp(new THREE.Color('#C4D6C8'), sunWarmth * 0.42);
+      deep.lerp(new THREE.Color('#4B859D'), sunWarmth * 0.55);
+      mid.lerp(new THREE.Color('#80B5BE'), sunWarmth * 0.48);
+      shallow.lerp(new THREE.Color('#D4DFCA'), sunWarmth * 0.44);
     }
     if (twilight > 0.01) {
-      deep.lerp(new THREE.Color('#23415F'), twilight * 0.72);
-      mid.lerp(new THREE.Color('#345F80'), twilight * 0.68);
-      shallow.lerp(new THREE.Color('#4F7F91'), twilight * 0.62);
+      deep.lerp(new THREE.Color('#284B6B'), twilight * 0.72);
+      mid.lerp(new THREE.Color('#3B698A'), twilight * 0.68);
+      shallow.lerp(new THREE.Color('#5A8C9C'), twilight * 0.62);
     }
   }
 

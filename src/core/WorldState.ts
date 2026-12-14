@@ -641,12 +641,12 @@ export class WorldState {
       [cx + 1, cz - 1, CellContent.TreePink],
       [cx + 6, cz + 2, CellContent.TreePink],
       [cx + 4, cz + 6, CellContent.TreeForest],
-      // Hillside fairytale castle keep + cliffside waterfall spring
+      // Hillside fairytale castle keep + mossy cliff boulders
       [cx - 3, cz - 3, CellContent.CastlePalace],
       [cx - 2, cz - 3, CellContent.CastlePalace],
       [cx - 3, cz - 2, CellContent.CastleTower],
       [cx - 2, cz - 2, CellContent.CastleAuto],
-      [cx - 1, cz - 2, CellContent.Spring],
+      [cx - 1, cz - 2, CellContent.Rock],
       // Waterfront Tudor village & stilt shacks
       [cx - 2, cz + 1, CellContent.VillageTudor],
       [cx - 1, cz + 1, CellContent.VillageTudor],
@@ -745,7 +745,7 @@ export class WorldState {
       [cx - 6, cz + 0, CellContent.TreePine],
       [cx - 6, cz + 1, CellContent.TreeForest],
       [cx - 5, cz + 2, CellContent.TreePink],
-      [cx - 1, cz - 3, CellContent.Spring],
+      [cx - 1, cz - 3, CellContent.Rock],
     ];
 
     for (const [gx, gz, c] of extra) {

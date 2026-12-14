@@ -11,41 +11,44 @@ import {
 import { CELL_SIZE } from '../core/WorldState';
 import { PainterlyTextureLibrary } from '../rendering/PainterlyTextures';
 
+export interface GouacheSharedUniforms {
+  uTime: { value: number };
+  uSunDir: { value: THREE.Vector3 };
+  uSunWarmth: { value: number };
+  uTwilight: { value: number };
+  uMistColor: { value: THREE.Color };
+  uShadowTintDay: { value: THREE.Color };
+  uSunTintDay: { value: THREE.Color };
+  uMossColor: { value: THREE.Color };
+}
+
 export interface MaterialPalette {
-  plaster: THREE.MeshStandardMaterial;
-  timber: THREE.MeshStandardMaterial;
-  driftwood: THREE.MeshStandardMaterial;
-  cedar: THREE.MeshStandardMaterial;
-  limestone: THREE.MeshStandardMaterial;
-  limestoneDark: THREE.MeshStandardMaterial;
-  roofSlate: THREE.MeshStandardMaterial;
-  roofBurgundy: THREE.MeshStandardMaterial;
-  roofTerracotta: THREE.MeshStandardMaterial;
-  roofMossy: THREE.MeshStandardMaterial;
-  windowGlow: THREE.MeshStandardMaterial;
-  bannerGold: THREE.MeshStandardMaterial;
-  goldMetal: THREE.MeshStandardMaterial;
-  ivySheet: THREE.MeshStandardMaterial;
-  ivyGreen: THREE.MeshStandardMaterial;
-  ivyLight: THREE.MeshStandardMaterial;
-  bark: THREE.MeshStandardMaterial;
-  pineCardDark: THREE.MeshStandardMaterial;
-  pineCardMid: THREE.MeshStandardMaterial;
-  pineCardLight: THREE.MeshStandardMaterial;
-  oakCardDark: THREE.MeshStandardMaterial;
-  oakCardMid: THREE.MeshStandardMaterial;
-  oakCardLight: THREE.MeshStandardMaterial;
-  pinkCardDark: THREE.MeshStandardMaterial;
-  pinkCardMid: THREE.MeshStandardMaterial;
-  pinkCardLight: THREE.MeshStandardMaterial;
-  rockMat: THREE.MeshStandardMaterial;
-  mossCap: THREE.MeshStandardMaterial;
-  waterBasin: THREE.MeshStandardMaterial;
-  waterfallMat: THREE.ShaderMaterial;
-  flowerRed: THREE.MeshStandardMaterial;
-  flowerGold: THREE.MeshStandardMaterial;
-  flowerLilac: THREE.MeshStandardMaterial;
-  sailCanvas: THREE.MeshStandardMaterial;
+  plaster: THREE.MeshLambertMaterial;
+  timber: THREE.MeshLambertMaterial;
+  driftwood: THREE.MeshLambertMaterial;
+  cedar: THREE.MeshLambertMaterial;
+  limestone: THREE.MeshLambertMaterial;
+  limestoneDark: THREE.MeshLambertMaterial;
+  roofSlate: THREE.MeshLambertMaterial;
+  roofBurgundy: THREE.MeshLambertMaterial;
+  roofTerracotta: THREE.MeshLambertMaterial;
+  roofMossy: THREE.MeshLambertMaterial;
+  roofWheat: THREE.MeshLambertMaterial;
+  windowGlow: THREE.MeshLambertMaterial;
+  bannerGold: THREE.MeshLambertMaterial;
+  goldMetal: THREE.MeshLambertMaterial;
+  ivySheet: THREE.MeshLambertMaterial;
+  bark: THREE.MeshLambertMaterial;
+  oakCanopy: THREE.MeshLambertMaterial;
+  pineCanopy: THREE.MeshLambertMaterial;
+  pinkCanopy: THREE.MeshLambertMaterial;
+  rockMat: THREE.MeshLambertMaterial;
+  mossCap: THREE.MeshLambertMaterial;
+  waterBasin: THREE.MeshLambertMaterial;
+  flowerRed: THREE.MeshLambertMaterial;
+  flowerGold: THREE.MeshLambertMaterial;
+  flowerLilac: THREE.MeshLambertMaterial;
+  sailCanvas: THREE.MeshLambertMaterial;
   contactAo: THREE.MeshBasicMaterial;
   dispose: () => void;
 }
@@ -57,12 +60,19 @@ function createContactAoTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    const grad = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.08, size * 0.5, size * 0.5, size * 0.49);
-    // Cool desaturated slate-blue contact AO (never muddy black!)
-    grad.addColorStop(0.0, 'rgba(48, 66, 92, 0.52)');
-    grad.addColorStop(0.52, 'rgba(54, 73, 98, 0.28)');
-    grad.addColorStop(0.82, 'rgba(62, 82, 108, 0.08)');
-    grad.addColorStop(1.0, 'rgba(62, 82, 108, 0.0)');
+    const grad = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.5,
+      size * 0.08,
+      size * 0.5,
+      size * 0.5,
+      size * 0.49
+    );
+    // Grounded cool blue-slate contact AO beneath walls, arches, and trees
+    grad.addColorStop(0.0, 'rgba(42, 58, 72, 0.58)');
+    grad.addColorStop(0.54, 'rgba(50, 68, 84, 0.30)');
+    grad.addColorStop(0.84, 'rgba(58, 76, 92, 0.08)');
+    grad.addColorStop(1.0, 'rgba(58, 76, 92, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
   }
@@ -72,29 +82,40 @@ function createContactAoTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function makePainterlyMat(
-  params: THREE.MeshStandardMaterialParameters,
-  enableBannerWave = false,
-  isFoliage = false
-): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
-    roughness: 0.94,
-    metalness: 0.0,
-    ...params,
-  });
-
-  if (enableBannerWave) {
-    mat.userData.uTime = { value: 0 };
-  }
+// Custom Studio Ghibli matte gouache material:
+// Completely replaces dark PBR falloff with wrapped 2-tone diffuse ramp:
+// Cool lavender-blue shadows (#8794B2) -> Warm daylight cream (#FFF5DE), plus optional mossy base gradient!
+function makeGouacheMat(
+  shared: GouacheSharedUniforms,
+  params: THREE.MeshLambertMaterialParameters,
+  opts: { mossStrength?: number; bannerWave?: boolean } = {}
+): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({ ...params });
+  const mossStrength = opts.mossStrength ?? 0.0;
+  const bannerWave = opts.bannerWave ?? false;
+  mat.customProgramCacheKey = () => (bannerWave ? 'gouache-banner-v1' : 'gouache-solid-v1');
 
   mat.onBeforeCompile = (shader) => {
-    if (enableBannerWave) {
-      shader.uniforms.uTime = mat.userData.uTime;
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uTime;`
-      );
+    shader.uniforms.uTime = shared.uTime;
+    shader.uniforms.uSunDir = shared.uSunDir;
+    shader.uniforms.uSunWarmth = shared.uSunWarmth;
+    shader.uniforms.uTwilight = shared.uTwilight;
+    shader.uniforms.uMistColor = shared.uMistColor;
+    shader.uniforms.uShadowTintDay = shared.uShadowTintDay;
+    shader.uniforms.uSunTintDay = shared.uSunTintDay;
+    shader.uniforms.uMossColor = shared.uMossColor;
+    shader.uniforms.uMossStrength = { value: mossStrength };
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform float uTime;
+      varying vec3 vGouacheWorldPos;
+      varying vec3 vGouacheWorldNormal;
+      varying float vGouacheLocalY;`
+    );
+
+    if (bannerWave) {
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
@@ -104,27 +125,199 @@ function makePainterlyMat(
       );
     }
 
-    // Lift darkest shadow troughs gently into desaturated cool slate-blue/periwinkle (#5A6D85)
-    // and add soft subsurface foliage wrap so canopies feel like fluffy painted clouds (zero pure black!)
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      `#include <worldpos_vertex>
+      #ifdef USE_INSTANCING
+        vec4 gWp = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+        vGouacheWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+      #else
+        vec4 gWp = modelMatrix * vec4(transformed, 1.0);
+        vGouacheWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+      #endif
+      vGouacheWorldPos = gWp.xyz;
+      vGouacheLocalY = gWp.y;`
+    );
+
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <dithering_fragment>',
-      `${
-        isFoliage
-          ? `float fLum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-             vec3 canopyBounce = vec3(0.35, 0.44, 0.54);
-             gl_FragColor.rgb = mix(gl_FragColor.rgb + canopyBounce * 0.085, gl_FragColor.rgb, smoothstep(0.08, 0.45, fLum));`
-          : `float sLum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-             vec3 slateLift = vec3(0.35, 0.43, 0.52);
-             gl_FragColor.rgb = mix(gl_FragColor.rgb + slateLift * 0.07, gl_FragColor.rgb, smoothstep(0.06, 0.36, sLum));`
+      '#include <common>',
+      `#include <common>
+      uniform vec3 uSunDir;
+      uniform float uSunWarmth;
+      uniform float uTwilight;
+      uniform vec3 uMistColor;
+      uniform vec3 uShadowTintDay;
+      uniform vec3 uSunTintDay;
+      uniform vec3 uMossColor;
+      uniform float uMossStrength;
+      varying vec3 vGouacheWorldPos;
+      varying vec3 vGouacheWorldNormal;
+      varying float vGouacheLocalY;`
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+      `// Crisp Studio Ghibli sunlit gouache lighting with REAL 2048px PCFSoftShadowMap cast shadows tinted cool blue-green (#4F6D82)!
+      vec3 gN = normalize(vGouacheWorldNormal);
+      float nDotL = dot(gN, normalize(uSunDir));
+      float rawDirect = dot(reflectedLight.directDiffuse, vec3(0.3333));
+      float albLum = max(dot(diffuseColor.rgb, vec3(0.3333)), 0.04);
+      float expDir = max(nDotL, 0.0);
+      // KeyLight is the sole directional light, so this ratio directly extracts the exact GPU shadow map!
+      float castMask = expDir > 0.06
+        ? clamp(rawDirect / (albLum * expDir * 0.44 + 0.002), 0.0, 1.0)
+        : 0.0;
+
+      float wrapLit = smoothstep(0.06, 0.58, nDotL * 0.5 + 0.5);
+      float lit = wrapLit * smoothstep(0.08, 0.80, castMask);
+
+      vec3 shadowTint = mix(uShadowTintDay, vec3(0.28, 0.24, 0.40), uSunWarmth * 0.72);
+      shadowTint = mix(shadowTint, vec3(0.12, 0.17, 0.30), uTwilight * 0.82);
+
+      vec3 sunTint = mix(uSunTintDay, vec3(1.14, 0.76, 0.48), uSunWarmth * 0.78);
+      sunTint = mix(sunTint, vec3(0.42, 0.54, 0.80), uTwilight * 0.78);
+
+      vec3 baseAlbedo = diffuseColor.rgb;
+      // Grounding base ambient occlusion + subtle mossy tint rooting stone & plaster walls into grass
+      if (uMossStrength > 0.01) {
+        float mossNoise = sin(vGouacheWorldPos.x * 2.4 + vGouacheWorldPos.z * 1.9) * 0.16;
+        float baseBand = (1.0 - smoothstep(0.05, 0.78 + mossNoise, vGouacheLocalY)) * uMossStrength;
+        baseAlbedo = mix(baseAlbedo, uMossColor, clamp(baseBand * 0.42, 0.0, 0.44));
+        // Darkened ambient occlusion right where masonry meets the ground
+        float baseAO = mix(1.0, 0.74, clamp((1.0 - smoothstep(0.0, 0.48, vGouacheLocalY)) * uMossStrength, 0.0, 1.0));
+        baseAlbedo *= baseAO;
       }
-      #include <dithering_fragment>`
+
+      vec3 outgoingLight = baseAlbedo * mix(shadowTint, sunTint, lit) + totalEmissiveRadiance;
+
+      // Subtle far-horizon distance mist ONLY (zero haze on the foreground island!)
+      float camDistG = length(cameraPosition - vGouacheWorldPos);
+      float hMistG = exp(-max(0.0, vGouacheWorldPos.y) * 0.22) * smoothstep(95.0, 240.0, camDistG) * 0.32;
+      outgoingLight = mix(outgoingLight, uMistColor, clamp(hMistG, 0.0, 0.36));`
     );
   };
+
   return mat;
+}
+
+// Custom crisp 3-tone hue-shifted gouache foliage material with strong sunlit-vs-shadow value separation!
+function makeFoliageGouacheMat(
+  shared: GouacheSharedUniforms,
+  map: THREE.Texture,
+  colSunHex: string,
+  colMidHex: string,
+  colShadowHex: string,
+  alphaTest = 0.48
+): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({
+    map,
+    vertexColors: true,
+    alphaTest,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => 'gouache-foliage-v2';
+
+  const uColSun = { value: new THREE.Color(colSunHex) };
+  const uColMid = { value: new THREE.Color(colMidHex) };
+  const uColShadow = { value: new THREE.Color(colShadowHex) };
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = shared.uTime;
+    shader.uniforms.uSunDir = shared.uSunDir;
+    shader.uniforms.uSunWarmth = shared.uSunWarmth;
+    shader.uniforms.uTwilight = shared.uTwilight;
+    shader.uniforms.uMistColor = shared.uMistColor;
+    shader.uniforms.uColSun = uColSun;
+    shader.uniforms.uColMid = uColMid;
+    shader.uniforms.uColShadow = uColShadow;
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform float uTime;
+      varying vec3 vFolWorldPos;
+      varying vec3 vFolWorldNormal;
+      varying float vFolAO;`
+    );
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      // Gentle painterly breeze flutter across leaf cards
+      vec4 treeOrigin = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+      float phase = treeOrigin.x * 0.45 + treeOrigin.z * 0.38 + position.y * 1.4 - uTime * 2.1;
+      float flutter = sin(phase) * 0.032 * clamp(position.y * 0.45, 0.0, 1.0);
+      transformed.x += flutter;
+      transformed.z += cos(phase * 0.85) * 0.024 * clamp(position.y * 0.45, 0.0, 1.0);`
+    );
+
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <worldpos_vertex>',
+      `#include <worldpos_vertex>
+      vFolWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+      vFolWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+      #ifdef USE_COLOR
+        vFolAO = color.r;
+      #else
+        vFolAO = 1.0;
+      #endif`
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>
+      uniform vec3 uSunDir;
+      uniform float uSunWarmth;
+      uniform float uTwilight;
+      uniform vec3 uMistColor;
+      uniform vec3 uColSun;
+      uniform vec3 uColMid;
+      uniform vec3 uColShadow;
+      varying vec3 vFolWorldPos;
+      varying vec3 vFolWorldNormal;
+      varying float vFolAO;`
+    );
+
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+      `// High-contrast 3-tone hue-shifted gouache canopy ramp: bright sunlit chartreuse clumps pop sharply against deep forest-teal undersides!
+      float nDotL = dot(normalize(vFolWorldNormal), normalize(uSunDir));
+      float lit = clamp(smoothstep(-0.28, 0.85, nDotL) * vFolAO, 0.0, 1.0);
+      // Strong internal brushstroke clump contrast from the scalloped alpha card
+      float texLum = dot(diffuseColor.rgb, vec3(0.3333));
+      float dabOffset = clamp((texLum - 0.56) * 0.62, -0.24, 0.24);
+      float t = clamp(lit + dabOffset, 0.0, 1.0);
+
+      vec3 col = t < 0.52
+        ? mix(uColShadow, uColMid, smoothstep(0.10, 0.52, t))
+        : mix(uColMid, uColSun, smoothstep(0.50, 0.86, t));
+
+      // Warm golden hour / cool twilight atmospheric shift
+      col = mix(col, col * vec3(1.16, 0.84, 0.62), uSunWarmth * 0.65);
+      col = mix(col, col * vec3(0.36, 0.46, 0.72), uTwilight * 0.76);
+
+      // Subtle far-distance mist only (zero milky washout on foreground trees!)
+      float camDistF = length(cameraPosition - vFolWorldPos);
+      float hMistF = exp(-max(0.0, vFolWorldPos.y) * 0.20) * smoothstep(95.0, 240.0, camDistF) * 0.32;
+      vec3 outgoingLight = mix(col, uMistColor, clamp(hMistF, 0.0, 0.36));`
+    );
+  };
+
+  return mat;
+}
+
+function seededRand(seed: number): () => number {
+  let s = seed | 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) | 0;
+    return ((s >>> 0) % 100000) / 100000;
+  };
 }
 
 export class ProceduralAssetFactory {
   public readonly mats: MaterialPalette;
+  private sharedUniforms: GouacheSharedUniforms;
+
   private sharedBox = new THREE.BoxGeometry(1, 1, 1);
   private sharedCyl = new THREE.CylinderGeometry(1, 1, 1, 12);
   private sharedCone = new THREE.ConeGeometry(1, 1, 12);
@@ -133,224 +326,79 @@ export class ProceduralAssetFactory {
 
   private gableRoofGeo: THREE.BufferGeometry;
   private hipRoofGeo: THREE.BufferGeometry;
-  private crossedCardGeo: THREE.BufferGeometry;
+
+  // Pre-baked multi-card painterly foliage clouds with UNIFIED SPHERICAL NORMAL TRANSFER!
+  private broadleafCloudGeos: THREE.BufferGeometry[];
+  private pineCloudGeos: THREE.BufferGeometry[];
+  private bushCloudGeo: THREE.BufferGeometry;
 
   constructor(textures: PainterlyTextureLibrary) {
+    this.sharedUniforms = {
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(0.55, 0.67, 0.42).normalize() },
+      uSunWarmth: { value: 0 },
+      uTwilight: { value: 0 },
+      uMistColor: { value: new THREE.Color('#9CD1DE') },
+      uShadowTintDay: { value: new THREE.Color('#4F6D82') }, // crisp grounded cool blue-green shadow!
+      uSunTintDay: { value: new THREE.Color('#FFF5DC') }, // warm sunlit afternoon cream
+      uMossColor: { value: new THREE.Color('#587E45') }, // rich mossy stone base tint
+    };
+
     this.gableRoofGeo = this.createGableRoofGeometry();
     this.hipRoofGeo = this.createHipRoofGeometry();
-    this.crossedCardGeo = this.createCrossedCardGeometry();
 
-    const waterfallMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
+    // Build 2 scalloped 48-card broadleaf clouds, 2 tall slender 48-card drooping spruces, and 1 16-card shrub
+    this.broadleafCloudGeos = [
+      this.createBroadleafCloudGeometry(101, 48),
+      this.createBroadleafCloudGeometry(207, 48),
+    ];
+    this.pineCloudGeos = [
+      this.createPineCloudGeometry(311, 48),
+      this.createPineCloudGeometry(419, 48),
+    ];
+    this.bushCloudGeo = this.createBushCloudGeometry(523, 16);
 
-        float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-        }
-        float noise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(
-            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-            u.y
-          );
-        }
-
-        void main() {
-          vec2 uvA = vec2(vUv.x * 5.0, vUv.y * 2.8 + uTime * 2.6);
-          vec2 uvB = vec2(vUv.x * 9.0, vUv.y * 4.5 + uTime * 3.8);
-          float streakA = noise(uvA);
-          float streakB = noise(uvB);
-          float foam = smoothstep(0.45, 0.8, streakA * 0.65 + streakB * 0.45);
-
-          float lipFoam = smoothstep(0.84, 1.0, vUv.y) + smoothstep(0.16, 0.0, vUv.y);
-          float edgeFade = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
-
-          vec3 waterCol = mix(vec3(0.38, 0.74, 0.80), vec3(0.88, 0.96, 0.98), clamp(foam + lipFoam * 0.7, 0.0, 1.0));
-          float alpha = clamp((0.64 + foam * 0.28 + lipFoam * 0.25) * edgeFade, 0.0, 0.92);
-          gl_FragColor = vec4(waterCol, alpha);
-        }
-      `,
-    });
+    const su = this.sharedUniforms;
 
     this.mats = {
-      plaster: makePainterlyMat({ map: textures.plasterWall, color: '#ECE6D7', roughness: 0.95 }),
-      timber: makePainterlyMat({ color: '#3B2E25', roughness: 0.94 }),
-      driftwood: makePainterlyMat({ map: textures.woodPlanks, color: '#7F6E5F', roughness: 0.95 }),
-      cedar: makePainterlyMat({ map: textures.woodPlanks, color: '#9D7554', roughness: 0.92 }),
-      limestone: makePainterlyMat({ map: textures.stoneMasonry, color: '#D8CFC0', roughness: 0.94 }),
-      limestoneDark: makePainterlyMat({ map: textures.stoneMasonry, color: '#A59D90', roughness: 0.96 }),
-      roofSlate: makePainterlyMat({ map: textures.roofSlate, color: '#586D84', roughness: 0.88 }),
-      roofBurgundy: makePainterlyMat({ map: textures.roofBurgundy, color: '#95534C', roughness: 0.9 }),
-      roofTerracotta: makePainterlyMat({ map: textures.roofTerracotta, color: '#B47168', roughness: 0.88 }),
-      roofMossy: makePainterlyMat({ map: textures.roofMossy, color: '#55695F', roughness: 0.94 }),
-      // Dark leaded panes in daylight (ZERO daytime glow!), glowing warm amber ONLY at sunset/twilight
-      windowGlow: makePainterlyMat({
-        color: '#2F3D4B',
-        emissive: new THREE.Color('#FFBC4C'),
+      plaster: makeGouacheMat(su, { map: textures.plasterWall, color: '#F0E6D0' }, { mossStrength: 0.68 }),
+      // Rich dark-brown 3D Fachwerk timber beams & pilings for strong architectural contrast!
+      timber: makeGouacheMat(su, { color: '#453226' }),
+      driftwood: makeGouacheMat(su, { map: textures.woodPlanks, color: '#8A7460' }, { mossStrength: 0.55 }),
+      cedar: makeGouacheMat(su, { map: textures.woodPlanks, color: '#A38162' }),
+      limestone: makeGouacheMat(su, { map: textures.stoneMasonry, color: '#D8CFC0' }, { mossStrength: 0.95 }),
+      limestoneDark: makeGouacheMat(su, { map: textures.stoneMasonry, color: '#B4ACA0' }, { mossStrength: 1.0 }),
+      // Muted weathered European shingle tones (slate blue, dusty terracotta, weathered mauve, mossy cedar!)
+      roofSlate: makeGouacheMat(su, { map: textures.roofSlate, color: '#6E7F90' }),
+      roofBurgundy: makeGouacheMat(su, { map: textures.roofBurgundy, color: '#B87266' }),
+      roofTerracotta: makeGouacheMat(su, { map: textures.roofTerracotta, color: '#8E7B8A' }),
+      roofMossy: makeGouacheMat(su, { map: textures.roofMossy, color: '#5E7A6D' }),
+      roofWheat: makeGouacheMat(su, { map: textures.roofMossy, color: '#A88E68' }),
+      // Recessed dark slate-blue window glass in daylight (ZERO yellow glow in daytime!)
+      windowGlow: makeGouacheMat(su, {
+        color: '#2F4352',
+        emissive: new THREE.Color('#FFBE55'),
         emissiveIntensity: 0.0,
-        roughness: 0.35,
-        metalness: 0.1,
       }),
-      bannerGold: makePainterlyMat(
-        { color: '#DEB23B', roughness: 0.85, side: THREE.DoubleSide },
-        true
-      ),
-      goldMetal: makePainterlyMat({ color: '#D6A83E', roughness: 0.36, metalness: 0.65 }),
-      ivySheet: makePainterlyMat(
-        {
-          map: textures.ivyCurtain,
-          color: '#4B7D3C',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.94,
-        },
-        false,
-        true
-      ),
-      ivyGreen: makePainterlyMat(
-        { map: textures.leafCluster, color: '#45763A', alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.95 },
-        false,
-        true
-      ),
-      ivyLight: makePainterlyMat(
-        { map: textures.leafCluster, color: '#619647', alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.95 },
-        false,
-        true
-      ),
-      bark: makePainterlyMat({ color: '#5D4230', roughness: 0.96 }),
-      // Hand-painted feathery conifer boughs (coastal pine-teal palette from video)
-      pineCardDark: makePainterlyMat(
-        {
-          map: textures.pineBough,
-          color: '#2B5653',
-          alphaTest: 0.38,
-          side: THREE.DoubleSide,
-          roughness: 0.96,
-        },
-        false,
-        true
-      ),
-      pineCardMid: makePainterlyMat(
-        {
-          map: textures.pineBough,
-          color: '#3B6F68',
-          alphaTest: 0.38,
-          side: THREE.DoubleSide,
-          roughness: 0.95,
-        },
-        false,
-        true
-      ),
-      pineCardLight: makePainterlyMat(
-        {
-          map: textures.pineBough,
-          color: '#51877B',
-          alphaTest: 0.38,
-          side: THREE.DoubleSide,
-          roughness: 0.94,
-        },
-        false,
-        true
-      ),
-      // Hand-painted billowing oak leaf-cluster cards
-      oakCardDark: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#447448',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.96,
-        },
-        false,
-        true
-      ),
-      oakCardMid: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#669B4F',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.95,
-        },
-        false,
-        true
-      ),
-      oakCardLight: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#8BB95C',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.94,
-        },
-        false,
-        true
-      ),
-      // Soft matte watercolor cherry-blossom petals (zero glow!)
-      pinkCardDark: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#A16578',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.96,
-        },
-        false,
-        true
-      ),
-      pinkCardMid: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#C08094',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.95,
-        },
-        false,
-        true
-      ),
-      pinkCardLight: makePainterlyMat(
-        {
-          map: textures.leafCluster,
-          color: '#D598AA',
-          alphaTest: 0.42,
-          side: THREE.DoubleSide,
-          roughness: 0.94,
-        },
-        false,
-        true
-      ),
-      rockMat: makePainterlyMat({ map: textures.stoneMasonry, color: '#838A8F', roughness: 0.95 }),
-      mossCap: makePainterlyMat({ map: textures.gouacheNoise, color: '#658F4B', roughness: 0.95 }),
-      waterBasin: makePainterlyMat({
-        color: '#69C6CE',
-        roughness: 0.25,
-        metalness: 0.05,
+      bannerGold: makeGouacheMat(su, { color: '#E2B448', side: THREE.DoubleSide }, { bannerWave: true }),
+      goldMetal: makeGouacheMat(su, { color: '#DCAE44' }),
+      // Deep cascading dark-green ivy + crisp high-contrast 3-tone trees!
+      ivySheet: makeFoliageGouacheMat(su, textures.ivyCurtain, '#7FB048', '#487B42', '#264E3A', 0.45),
+      bark: makeGouacheMat(su, { color: '#4A3629' }),
+      oakCanopy: makeFoliageGouacheMat(su, textures.leafCluster, '#A8D14F', '#669C49', '#346348', 0.48),
+      pineCanopy: makeFoliageGouacheMat(su, textures.pineBough, '#50876B', '#3A6E5B', '#27554D', 0.45),
+      pinkCanopy: makeFoliageGouacheMat(su, textures.leafCluster, '#F5C4D2', '#D4829A', '#7A5272', 0.48),
+      rockMat: makeGouacheMat(su, { map: textures.stoneMasonry, color: '#8F969E' }, { mossStrength: 0.90 }),
+      mossCap: makeGouacheMat(su, { map: textures.gouacheNoise, color: '#6E9A48' }),
+      waterBasin: makeGouacheMat(su, {
+        color: '#6AC4CA',
         transparent: true,
-        opacity: 0.86,
+        opacity: 0.88,
       }),
-      waterfallMat,
-      flowerRed: makePainterlyMat({ color: '#BC5A64', roughness: 0.92 }),
-      flowerGold: makePainterlyMat({ color: '#D4AC45', roughness: 0.92 }),
-      flowerLilac: makePainterlyMat({ color: '#9D7BC0', roughness: 0.92 }),
-      sailCanvas: makePainterlyMat({ map: textures.plasterWall, color: '#F1EAD8', roughness: 0.92, side: THREE.DoubleSide }),
+      flowerRed: makeGouacheMat(su, { color: '#CE6F7A' }),
+      flowerGold: makeGouacheMat(su, { color: '#E4BC4F' }),
+      flowerLilac: makeGouacheMat(su, { color: '#AC8CC8' }),
+      sailCanvas: makeGouacheMat(su, { map: textures.plasterWall, color: '#F2EBD8', side: THREE.DoubleSide }),
       contactAo: new THREE.MeshBasicMaterial({
         map: createContactAoTexture(),
         transparent: true,
@@ -369,14 +417,24 @@ export class ProceduralAssetFactory {
     };
   }
 
-  public update(time: number, nightGlowIntensity: number): void {
-    this.mats.waterfallMat.uniforms.uTime.value = time;
-    if (this.mats.bannerGold.userData.uTime) {
-      this.mats.bannerGold.userData.uTime.value = time;
-    }
-    // Strictly ZERO glow during morning/midday; soft warm candlelit glow at sunset & twilight!
-    this.mats.windowGlow.emissiveIntensity = nightGlowIntensity * 1.45;
-    this.mats.windowGlow.color.set(nightGlowIntensity > 0.35 ? '#EBC77A' : '#2F3D4B');
+  public update(
+    time: number,
+    nightGlowIntensity: number,
+    sunDir?: THREE.Vector3,
+    sunWarmth = 0,
+    twilight = 0,
+    mistColor?: THREE.Color
+  ): void {
+    this.sharedUniforms.uTime.value = time;
+    this.sharedUniforms.uSunWarmth.value = sunWarmth;
+    this.sharedUniforms.uTwilight.value = twilight;
+    if (sunDir) this.sharedUniforms.uSunDir.value.copy(sunDir);
+    if (mistColor) this.sharedUniforms.uMistColor.value.copy(mistColor);
+
+    // Strictly ZERO yellow glow during daylight! Deep recessed slate-blue #2F4352 in day, warm honey only at sunset/twilight.
+    const duskGlow = nightGlowIntensity > 0.15 ? nightGlowIntensity * 1.25 : 0.0;
+    this.mats.windowGlow.emissiveIntensity = duskGlow;
+    this.mats.windowGlow.color.set(nightGlowIntensity > 0.4 ? '#EBC77A' : '#2F4352');
   }
 
   private createGableRoofGeometry(): THREE.BufferGeometry {
@@ -406,41 +464,76 @@ export class ProceduralAssetFactory {
     return geo;
   }
 
-  // Three intersecting angled planes with SPHERICAL NORMAL TRANSFER pointing outward from canopy center
-  // so every bush, oak, sakura, and pine shades like a soft, fluffy painted cloud instead of flat quads!
-  private createCrossedCardGeometry(): THREE.BufferGeometry {
+  // ==================== UNIFIED MULTI-CARD GOUACHE FOLIAGE CLOUDS (SPHERICAL NORMAL TRANSFER) ====================
+
+  // 46+ overlapping alpha-cutout gouache leaf-dab cards arranged in an asymmetric painted broadleaf cloud.
+  // Every vertex normal is overwritten to N = normalize(P_vertex - C_canopy + (0, 0.35, 0))!
+  private createBroadleafCloudGeometry(seed: number, cardCount: number): THREE.BufferGeometry {
+    const rand = seededRand(seed);
     const positions: number[] = [];
     const normals: number[] = [];
+    const colors: number[] = [];
     const uvs: number[] = [];
     const indices: number[] = [];
 
-    const planes = [
-      { ry: 0, rx: 0.25 },
-      { ry: Math.PI / 3, rx: -0.22 },
-      { ry: (Math.PI * 2) / 3, rx: 0.18 },
+    const canopyCenter = new THREE.Vector3(0, 1.48, 0);
+    // Asymmetric multi-lobe cloud silhouette matching Studio Ghibli broadleaf oaks & cherry trees
+    const lobes = [
+      { cx: 0.0, cy: 1.56, cz: 0.0, rx: 0.72, ry: 0.56, rz: 0.72 },
+      { cx: 0.44, cy: 1.38, cz: 0.22, rx: 0.54, ry: 0.44, rz: 0.52 },
+      { cx: -0.46, cy: 1.42, cz: -0.18, rx: 0.56, ry: 0.44, rz: 0.54 },
+      { cx: 0.14, cy: 1.88, cz: -0.12, rx: 0.48, ry: 0.42, rz: 0.48 },
+      { cx: -0.16, cy: 1.24, cz: 0.42, rx: 0.46, ry: 0.38, rz: 0.46 },
     ];
 
     const v = new THREE.Vector3();
     const n = new THREE.Vector3();
+    const q = new THREE.Quaternion();
     const e = new THREE.Euler();
 
     let offset = 0;
-    for (const p of planes) {
-      e.set(p.rx, p.ry, 0);
+    for (let i = 0; i < cardCount; i++) {
+      const lobe = lobes[i % lobes.length];
+      // Place cards around outer shell of each lobe so silhouette is airy, layered, and fluffy
+      const u = rand() * Math.PI * 2;
+      const cosPhi = rand() * 1.75 - 0.8; // bias slightly upward
+      const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+      const rad = 0.52 + rand() * 0.52;
+
+      const cx = lobe.cx + Math.cos(u) * sinPhi * lobe.rx * rad;
+      const cy = lobe.cy + cosPhi * lobe.ry * rad;
+      const cz = lobe.cz + Math.sin(u) * sinPhi * lobe.rz * rad;
+
+      const cardSize = 0.64 + rand() * 0.44;
+      e.set((rand() - 0.5) * 1.1, rand() * Math.PI * 2, (rand() - 0.5) * 0.9);
+      q.setFromEuler(e);
+
       const corners: [number, number, number, number][] = [
         [-0.5, -0.5, 0, 0],
         [0.5, -0.5, 1, 0],
         [0.5, 0.5, 1, 1],
         [-0.5, 0.5, 0, 1],
       ];
-      for (const [cx, cy, u, uv] of corners) {
-        v.set(cx, cy, 0).applyEuler(e);
+
+      for (const [lx, ly, uvx, uvy] of corners) {
+        v.set(lx * cardSize, ly * cardSize, 0).applyQuaternion(q);
+        v.x += cx;
+        v.y += cy;
+        v.z += cz;
         positions.push(v.x, v.y, v.z);
-        // Spherical normal transfer outward from slightly lowered canopy center (0, -0.28, 0)
-        n.set(v.x, v.y + 0.36, v.z).normalize();
+
+        // SPHERICAL NORMAL TRANSFER from unified canopy center (+0.35 Y upward sky bias)
+        n.set(v.x - canopyCenter.x, v.y - canopyCenter.y + 0.35, v.z - canopyCenter.z).normalize();
         normals.push(n.x, n.y, n.z);
-        uvs.push(u, uv);
+
+        // Rich inner-shadow to sunlit-rim canopy AO so clumps have strong depth!
+        const distFromCenter = Math.hypot(v.x - canopyCenter.x, (v.y - canopyCenter.y) * 1.15, v.z - canopyCenter.z);
+        const yBias = (v.y - canopyCenter.y) * 0.28;
+        const ao = Math.min(1.12, Math.max(0.56, 0.62 + distFromCenter * 0.36 + yBias));
+        colors.push(ao, ao, ao);
+        uvs.push(uvx, uvy);
       }
+
       indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
       offset += 4;
     }
@@ -448,12 +541,144 @@ export class ProceduralAssetFactory {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     return geo;
   }
 
-  // Soft cool slate-blue contact ambient occlusion grounded under buildings, trees, and rocks
+  // Tall, slender tiered drooping northern spruce pines with distinct jagged branch gaps & visible dark-brown lower trunk!
+  private createPineCloudGeometry(seed: number, cardCount: number): THREE.BufferGeometry {
+    const rand = seededRand(seed);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const canopyCenter = new THREE.Vector3(0, 2.35, 0);
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+
+    let offset = 0;
+    for (let i = 0; i < cardCount; i++) {
+      const t = i / (cardCount - 1); // 0 = lower airy bough tier leaving trunk visible, 1 = tall slender spire tip
+      const y = 0.88 + t * 3.15 + (rand() - 0.5) * 0.14;
+      const tierRadius = (1.0 - t * 0.86) * 0.56;
+      const angle = i * 2.39996 + rand() * 0.52;
+      const rad = tierRadius * (0.42 + rand() * 0.62);
+
+      const cx = Math.cos(angle) * rad;
+      const cz = Math.sin(angle) * rad;
+
+      const cardW = (0.68 - t * 0.40) * (0.85 + rand() * 0.32);
+      const cardH = (0.86 - t * 0.36) * (0.85 + rand() * 0.34);
+
+      // Droop jagged spruce branch cards outward & downward
+      e.set(0.36 + (1 - t) * 0.28 + (rand() - 0.5) * 0.22, -angle + Math.PI / 2, (rand() - 0.5) * 0.30);
+      q.setFromEuler(e);
+
+      const corners: [number, number, number, number][] = [
+        [-0.5, -0.5, 0, 0],
+        [0.5, -0.5, 1, 0],
+        [0.5, 0.5, 1, 1],
+        [-0.5, 0.5, 0, 1],
+      ];
+
+      for (const [lx, ly, uvx, uvy] of corners) {
+        v.set(lx * cardW, ly * cardH, 0).applyQuaternion(q);
+        v.x += cx;
+        v.y += y;
+        v.z += cz;
+        positions.push(v.x, v.y, v.z);
+
+        // Unified spherical normal transfer across the tall spruce crown
+        n.set(v.x - canopyCenter.x, (v.y - canopyCenter.y) * 0.55 + 0.30, v.z - canopyCenter.z).normalize();
+        normals.push(n.x, n.y, n.z);
+
+        // Strong dark spruce core -> sunlit outer bough tips!
+        const ao = Math.min(1.10, Math.max(0.55, 0.58 + t * 0.32 + Math.hypot(v.x, v.z) * 0.22));
+        colors.push(ao, ao, ao);
+        uvs.push(uvx, uvy);
+      }
+
+      indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
+      offset += 4;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    return geo;
+  }
+
+  private createBushCloudGeometry(seed: number, cardCount: number): THREE.BufferGeometry {
+    const rand = seededRand(seed);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const center = new THREE.Vector3(0, 0.32, 0);
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+
+    let offset = 0;
+    for (let i = 0; i < cardCount; i++) {
+      const a = (i / cardCount) * Math.PI * 2 + rand() * 0.5;
+      const rad = 0.14 + rand() * 0.34;
+      const cx = Math.cos(a) * rad;
+      const cy = 0.22 + rand() * 0.26;
+      const cz = Math.sin(a) * rad;
+      const s = 0.46 + rand() * 0.26;
+
+      e.set((rand() - 0.5) * 0.9, rand() * Math.PI * 2, (rand() - 0.5) * 0.8);
+      q.setFromEuler(e);
+
+      const corners: [number, number, number, number][] = [
+        [-0.5, -0.5, 0, 0],
+        [0.5, -0.5, 1, 0],
+        [0.5, 0.5, 1, 1],
+        [-0.5, 0.5, 0, 1],
+      ];
+
+      for (const [lx, ly, uvx, uvy] of corners) {
+        v.set(lx * s, ly * s, 0).applyQuaternion(q);
+        v.x += cx;
+        v.y += cy;
+        v.z += cz;
+        positions.push(v.x, v.y, v.z);
+
+        n.set(v.x - center.x, v.y - center.y + 0.35, v.z - center.z).normalize();
+        normals.push(n.x, n.y, n.z);
+
+        const ao = Math.min(1.04, 0.82 + (v.y * 0.45));
+        colors.push(ao, ao, ao);
+        uvs.push(uvx, uvy);
+      }
+
+      indices.push(offset, offset + 1, offset + 2, offset, offset + 2, offset + 3);
+      offset += 4;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    return geo;
+  }
+
+  // Soft cool lavender-slate contact ambient occlusion grounded under buildings, trees, and rocks
   private addContactAO(parent: THREE.Group, sx: number, sz: number, y = 0.03): void {
     const ao = new THREE.Mesh(this.sharedPlane, this.mats.contactAo);
     ao.rotation.x = -Math.PI / 2;
@@ -488,14 +713,46 @@ export class ProceduralAssetFactory {
     return m;
   }
 
-  private getRoofMat(tone: number): THREE.MeshStandardMaterial {
+  private getRoofMat(tone: number): THREE.MeshLambertMaterial {
     if (tone === 0) return this.mats.roofSlate;
     if (tone === 1) return this.mats.roofBurgundy;
     if (tone === 2) return this.mats.roofTerracotta;
     return this.mats.roofMossy;
   }
 
-  // ==================== BUILDINGS (TIERS 1-4) ====================
+  // Deeply recessed dark-framed mullioned window with protruding dark lintel/sill & crisp cream mullions
+  private addMullionedWindow(
+    parent: THREE.Group,
+    x: number,
+    y: number,
+    z: number,
+    w: number,
+    h: number,
+    faceAxis: 'z+' | 'z-' | 'x+' | 'x-'
+  ): void {
+    const isZ = faceAxis === 'z+' || faceAxis === 'z-';
+    const sign = faceAxis === 'z+' || faceAxis === 'x+' ? 1 : -1;
+    const fx = isZ ? x : x + sign * 0.022;
+    const fz = isZ ? z + sign * 0.022 : z;
+    const gx = isZ ? x : x + sign * 0.018;
+    const gz = isZ ? z + sign * 0.018 : z;
+    const mx = isZ ? x : x + sign * 0.032;
+    const mz = isZ ? z + sign * 0.032 : z;
+    const lx = isZ ? x : x + sign * 0.042;
+    const lz = isZ ? z + sign * 0.042 : z;
+
+    // Protruding dark timber outer frame & header/sill for crisp recessed depth shadow!
+    this.addMesh(parent, this.sharedBox, this.mats.timber, fx, y, fz, isZ ? w + 0.04 : 0.05, h + 0.04, isZ ? 0.05 : w + 0.04, 0, 0, 0, false);
+    this.addMesh(parent, this.sharedBox, this.mats.timber, lx, y + h * 0.5 + 0.02, lz, isZ ? w + 0.09 : 0.065, 0.045, isZ ? 0.065 : w + 0.09, 0, 0, 0, false);
+    this.addMesh(parent, this.sharedBox, this.mats.timber, lx, y - h * 0.5 - 0.02, lz, isZ ? w + 0.08 : 0.065, 0.04, isZ ? 0.065 : w + 0.08, 0, 0, 0, false);
+    // Dark recessed slate glass
+    this.addMesh(parent, this.sharedBox, this.mats.windowGlow, gx, y, gz, isZ ? w * 0.78 : 0.052, h * 0.78, isZ ? 0.052 : w * 0.78, 0, 0, 0, false);
+    // Crisp cream cross-mullions
+    this.addMesh(parent, this.sharedBox, this.mats.plaster, mx, y, mz, isZ ? 0.024 : 0.028, h * 0.78, isZ ? 0.028 : 0.024, 0, 0, 0, false);
+    this.addMesh(parent, this.sharedBox, this.mats.plaster, mx, y, mz, isZ ? w * 0.78 : 0.028, 0.024, isZ ? 0.028 : w * 0.78, 0, 0, 0, false);
+  }
+
+  // ==================== BUILDINGS (TIERS 1-4 + EMERGENT CHURCH & WINDMILL) ====================
 
   public createBuildingMesh(desc: BuildingDescriptor): THREE.Group {
     const group = new THREE.Group();
@@ -527,109 +784,100 @@ export class ProceduralAssetFactory {
 
   private buildCoastalShack(group: THREE.Group, desc: BuildingDescriptor): void {
     const isStilt = desc.kind === 'stilt_shack';
-    const deckY = isStilt ? 0.34 : 0.08;
+    const deckY = isStilt ? 0.42 : 0.14;
 
     if (isStilt) {
-      // Stone harbor quay retaining base + sturdy timber pilings
-      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -0.34, -0.18, 1.24, 0.78, 1.06);
-      for (const sx of [-0.48, 0.48]) {
-        for (const sz of [-0.44, 0.44]) {
-          this.addMesh(group, this.sharedCyl, this.mats.timber, sx, deckY - 0.56, sz, 0.055, 1.28, 0.055);
+      // Heavy weathered stone shore wall behind + tall wooden pilings reaching deep into the water!
+      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -0.42, -0.22, 1.24, 0.96, 0.98);
+      for (const sx of [-0.50, 0, 0.50]) {
+        for (const sz of [-0.46, 0.06, 0.56]) {
+          this.addMesh(group, this.sharedCyl, this.mats.timber, sx, deckY - 0.85, sz, 0.058, 1.85, 0.058);
         }
       }
-      // Diagonal driftwood cross-brace under stilts
-      this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY - 0.32, 0.44, 1.05, 0.045, 0.045, 0, 0, 0.35);
-      this.addMesh(group, this.sharedBox, this.mats.cedar, 0, deckY, 0.14, 1.22, 0.09, 1.36);
-      // Little wooden steps leading off porch
-      this.addMesh(group, this.sharedBox, this.mats.cedar, 0.12, deckY - 0.14, 0.86, 0.36, 0.07, 0.18);
-      this.addMesh(group, this.sharedBox, this.mats.cedar, 0.12, deckY - 0.28, 1.0, 0.36, 0.07, 0.18);
-      // Waterfront harbor lantern post on porch corner
-      this.addMesh(group, this.sharedCyl, this.mats.timber, 0.52, deckY + 0.42, 0.72, 0.032, 0.82, 0.032);
-      this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.52, deckY + 0.82, 0.72, 0.1, 0.12, 0.1, 0, 0, 0, false);
+      // Diagonal cross-braces between waterfront pilings
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY - 0.36, 0.56, 1.12, 0.048, 0.048, 0, 0, 0.34);
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY - 0.36, 0.56, 1.12, 0.048, 0.048, 0, 0, -0.34);
+      this.addMesh(group, this.sharedBox, this.mats.cedar, 0, deckY, 0.16, 1.28, 0.1, 1.48);
+      this.addMesh(group, this.sharedBox, this.mats.cedar, 0.12, deckY - 0.16, 0.94, 0.38, 0.07, 0.18);
+      this.addMesh(group, this.sharedBox, this.mats.cedar, 0.12, deckY - 0.32, 1.08, 0.38, 0.07, 0.18);
+      // Harbor lantern post
+      this.addMesh(group, this.sharedCyl, this.mats.timber, 0.54, deckY + 0.44, 0.78, 0.032, 0.86, 0.032);
+      this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.54, deckY + 0.86, 0.78, 0.1, 0.12, 0.1, 0, 0, 0, false);
     } else {
-      this.addContactAO(group, 1.75, 1.68);
-      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -0.15, 0, 1.14, 0.45, 1.08);
+      this.addContactAO(group, 1.85, 1.78);
+      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -0.22, 0, 1.18, 0.65, 1.12);
     }
 
-    const bodyH = 0.74;
-    this.addMesh(group, this.sharedBox, this.mats.driftwood, 0, deckY + bodyH * 0.5, -0.05, 0.98, bodyH, 0.9);
+    const bodyH = 0.76;
+    this.addMesh(group, this.sharedBox, this.mats.driftwood, 0, deckY + bodyH * 0.5, -0.05, 1.02, bodyH, 0.92);
 
-    for (const sx of [-0.49, 0.49]) {
-      for (const sz of [-0.49, 0.39]) {
-        this.addMesh(group, this.sharedBox, this.mats.timber, sx, deckY + bodyH * 0.5, sz, 0.07, bodyH + 0.05, 0.07);
+    // 3D protruding dark timber framing & horizontal fascia
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY + bodyH - 0.02, -0.05, 1.14, 0.07, 1.02);
+    for (const sx of [-0.51, 0.51]) {
+      for (const sz of [-0.51, 0.41]) {
+        this.addMesh(group, this.sharedBox, this.mats.timber, sx, deckY + bodyH * 0.5, sz, 0.075, bodyH + 0.06, 0.075);
       }
     }
 
-    // Steep mossy shingle roof + timber ridge beam
-    this.addMesh(group, this.gableRoofGeo, this.mats.roofMossy, 0, deckY + bodyH - 0.02, -0.05, 1.22, 0.64, 1.12);
-    this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY + bodyH + 0.62, -0.05, 0.08, 0.08, 1.18);
+    const roofMat = desc.seed > 0.52 ? this.mats.roofSlate : this.mats.roofMossy;
+    // Dark underside eave soffit shadow strip under overhanging roof
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY + bodyH + 0.01, -0.05, 1.24, 0.06, 1.14);
+    this.addMesh(group, this.gableRoofGeo, roofMat, 0, deckY + bodyH + 0.02, -0.05, 1.26, 0.68, 1.16);
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, deckY + bodyH + 0.68, -0.05, 0.085, 0.085, 1.20);
 
-    // Door, window frame & shutters
-    this.addMesh(group, this.sharedBox, this.mats.timber, -0.06, deckY + 0.28, 0.41, 0.26, 0.5, 0.05);
-    this.addMesh(group, this.sharedBox, this.mats.timber, 0.3, deckY + 0.44, 0.405, 0.24, 0.24, 0.04);
-    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.3, deckY + 0.44, 0.42, 0.17, 0.17, 0.04);
+    this.addMesh(group, this.sharedBox, this.mats.timber, -0.06, deckY + 0.28, 0.42, 0.28, 0.52, 0.06);
+    this.addMullionedWindow(group, 0.28, deckY + 0.46, 0.41, 0.24, 0.24, 'z+');
 
-    // Cozy stacked barrels & crate on deck
-    this.addMesh(group, this.sharedCyl, this.mats.cedar, -0.38, deckY + 0.16, 0.56, 0.11, 0.26, 0.11);
-    this.addMesh(group, this.sharedBox, this.mats.driftwood, -0.2, deckY + 0.15, 0.62, 0.2, 0.2, 0.2);
+    this.addMesh(group, this.sharedCyl, this.mats.cedar, -0.38, deckY + 0.16, 0.58, 0.11, 0.26, 0.11);
+    this.addMesh(group, this.sharedBox, this.mats.driftwood, -0.2, deckY + 0.15, 0.64, 0.2, 0.2, 0.2);
   }
 
-  // Emergent Storybook Village Church with Belfry Spire (auto-evolves when ringed by roads!)
   private buildVillageChurch(group: THREE.Group, desc: BuildingDescriptor): void {
     this.addContactAO(group, 2.25, 2.55);
     const plinthDepth = Math.max(0.7, desc.retainingDrop + 0.6);
     this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -plinthDepth * 0.5 + 0.1, 0, 1.38, plinthDepth, 1.88);
 
-    // Main stone-and-plaster nave
     const naveH = 1.28;
     this.addMesh(group, this.sharedBox, this.mats.limestone, 0, 0.34, -0.08, 1.24, 0.68, 1.66);
     this.addMesh(group, this.sharedBox, this.mats.plaster, 0, 0.68 + (naveH - 0.68) * 0.5, -0.08, 1.22, naveH - 0.68, 1.64);
-    // Stone side buttresses
     for (const sx of [-0.66, 0.66]) {
       for (const sz of [-0.52, 0.16]) {
         this.addMesh(group, this.sharedBox, this.mats.limestone, sx, 0.54, sz, 0.14, 1.08, 0.18);
       }
     }
 
-    // Steep slate pitched nave roof + timber ridge
     this.addMesh(group, this.gableRoofGeo, this.mats.roofSlate, 0, naveH - 0.02, -0.08, 1.46, 0.96, 1.84);
     this.addMesh(group, this.sharedBox, this.mats.timber, 0, naveH + 0.94, -0.08, 0.08, 0.08, 1.86);
 
-    // Tall front bell tower & slender fairy-tale spire
     const towerH = 2.48;
     this.addMesh(group, this.sharedBox, this.mats.limestone, 0, towerH * 0.5, 0.68, 0.78, towerH, 0.78);
     this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, towerH - 0.05, 0.68, 0.88, 0.14, 0.88);
-    // Louvered belfry arches on all 4 sides
     for (const side of [-1, 1]) {
       this.addMesh(group, this.sharedBox, this.mats.timber, 0, towerH - 0.42, 0.68 + side * 0.39, 0.24, 0.42, 0.05);
       this.addMesh(group, this.sharedBox, this.mats.timber, side * 0.39, towerH - 0.42, 0.68, 0.05, 0.42, 0.24);
     }
-    // Tall slender slate spire + golden cross finial
     this.addMesh(group, this.sharedCone, this.mats.roofSlate, 0, towerH + 1.02, 0.68, 0.58, 2.02, 0.58);
     this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, towerH + 2.16, 0.68, 0.026, 0.42, 0.026);
     this.addMesh(group, this.sharedBox, this.mats.goldMetal, 0, towerH + 2.24, 0.68, 0.22, 0.032, 0.032);
 
-    // Arched oak church doors & stained-glass rose window
     this.addMesh(group, this.sharedBox, this.mats.timber, 0, 0.38, 1.08, 0.34, 0.68, 0.06);
     this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, 1.24, 1.07, 0.2, 0.06, 0.2, Math.PI / 2, 0, 0);
     this.addMesh(group, this.sharedCyl, this.mats.windowGlow, 0, 1.24, 1.09, 0.15, 0.06, 0.15, Math.PI / 2, 0, 0);
 
-    // Tall lancet nave windows
-    for (const sx of [-0.62, 0.62]) {
-      for (const sz of [-0.28, -0.68]) {
-        this.addMesh(group, this.sharedBox, this.mats.timber, sx, 0.86, sz, 0.05, 0.42, 0.2);
-        this.addMesh(group, this.sharedBox, this.mats.windowGlow, sx + Math.sign(sx) * 0.015, 0.86, sz, 0.04, 0.34, 0.14);
-      }
+    // Draped ivy breaking up church nave corner
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0.64, 0.55, -0.45, 0.75, 0.95, 1, 0, Math.PI / 2, 0, false);
+
+    for (const sz of [-0.28, -0.68]) {
+      this.addMullionedWindow(group, -0.62, 0.86, sz, 0.22, 0.42, 'x-');
+      this.addMullionedWindow(group, 0.62, 0.86, sz, 0.22, 0.42, 'x+');
     }
   }
 
-  // Emergent Countryside Windmill with Gently Rotating Canvas Sails (auto-evolves in open meadow!)
   private buildVillageWindmill(group: THREE.Group, desc: BuildingDescriptor): void {
     this.addContactAO(group, 2.15, 2.15);
     const plinthDepth = Math.max(0.68, desc.retainingDrop + 0.58);
     this.addMesh(group, this.sharedCyl, this.mats.limestoneDark, 0, -plinthDepth * 0.5 + 0.1, 0, 0.78, plinthDepth, 0.78);
 
-    // Stone base ring & tapered cream-plaster mill tower
     this.addMesh(group, this.sharedCyl, this.mats.limestone, 0, 0.38, 0, 0.72, 0.76, 0.72);
     const towerGeo = new THREE.CylinderGeometry(0.44, 0.68, 2.05, 10);
     const towerMesh = new THREE.Mesh(towerGeo, this.mats.plaster);
@@ -638,19 +886,16 @@ export class ProceduralAssetFactory {
     towerMesh.receiveShadow = true;
     group.add(towerMesh);
 
-    // Timber collar & rounded cedar/burgundy mill cap
     this.addMesh(group, this.sharedCyl, this.mats.timber, 0, 2.66, 0, 0.49, 0.1, 0.49);
     this.addMesh(group, this.sharedCone, this.mats.roofBurgundy, 0, 3.04, 0, 0.56, 0.76, 0.56);
     this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, 3.48, 0, 0.03, 0.24, 0.03);
 
-    // Door, warm leaded windows, grain sacks & barrel
     this.addMesh(group, this.sharedBox, this.mats.timber, 0, 0.34, 0.7, 0.3, 0.58, 0.06);
-    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0, 1.35, 0.57, 0.18, 0.24, 0.05);
-    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.55, 1.65, 0, 0.05, 0.24, 0.18);
+    this.addMullionedWindow(group, 0, 1.35, 0.56, 0.22, 0.26, 'z+');
+    this.addMullionedWindow(group, 0.54, 1.65, 0, 0.22, 0.26, 'x+');
     this.addMesh(group, this.sharedCyl, this.mats.cedar, 0.48, 0.18, 0.58, 0.11, 0.28, 0.11);
     this.addMesh(group, this.sharedDodeca, this.mats.sailCanvas, -0.44, 0.16, 0.58, 0.16, 0.22, 0.14);
 
-    // Rotating 4-blade timber-and-canvas lattice sail hub
     const hub = new THREE.Group();
     hub.position.set(0, 2.52, 0.56);
     this.addMesh(hub, this.sharedCyl, this.mats.timber, 0, 0, -0.08, 0.09, 0.36, 0.09, Math.PI / 2, 0, 0);
@@ -658,11 +903,8 @@ export class ProceduralAssetFactory {
     for (let i = 0; i < 4; i++) {
       const bladePivot = new THREE.Group();
       bladePivot.rotation.z = (i * Math.PI) / 2 + 0.35;
-      // Main wooden spar
       this.addMesh(bladePivot, this.sharedBox, this.mats.timber, 0, 0.78, 0.02, 0.055, 1.54, 0.045);
-      // Cream canvas sail sheet offset slightly along spar
       this.addMesh(bladePivot, this.sharedBox, this.mats.sailCanvas, 0.14, 0.92, 0.01, 0.26, 1.12, 0.02, 0, 0.14, 0);
-      // Cross wooden lattice ribs
       for (const ry of [0.46, 0.78, 1.1, 1.4]) {
         this.addMesh(bladePivot, this.sharedBox, this.mats.cedar, 0.14, ry, 0.025, 0.28, 0.03, 0.025);
       }
@@ -673,211 +915,200 @@ export class ProceduralAssetFactory {
     group.userData.windmillBlades = hub;
   }
 
+  // Authentic European Fachwerk (half-timbered) house with tall stone plinth, 3D protruding dark timber cross-beams,
+  // dark underside eave AO, recessed mullioned windows, and waterfront wooden pilings when next to water!
   private buildTudorHouse(group: THREE.Group, desc: BuildingDescriptor): void {
-    const w = desc.kind === 'tudor_tavern' ? 1.4 : 1.14 + (desc.seed - 0.5) * 0.18;
-    const d = desc.kind === 'tudor_tavern' ? 1.24 : 1.06 + (((desc.seed * 7) % 1) - 0.5) * 0.16;
-    const f1H = 0.72;
-    const f2H = desc.stories >= 3 ? 0.78 : 0.68;
-    const f3H = desc.stories >= 3 ? 0.64 : 0;
+    const w = desc.kind === 'tudor_tavern' ? 1.44 : 1.18 + (desc.seed - 0.5) * 0.16;
+    const d = desc.kind === 'tudor_tavern' ? 1.26 : 1.08 + (((desc.seed * 7) % 1) - 0.5) * 0.14;
+    const f1H = 0.84; // Tall weathered stone masonry foundation ground floor!
+    const f2H = desc.stories >= 3 ? 0.80 : 0.72;
+    const f3H = desc.stories >= 3 ? 0.66 : 0;
+    const isSeaside = desc.wallMask === 1 || desc.hasBanner;
 
-    // Grounded contact AO + stone foundation plinth
-    this.addContactAO(group, w + 0.72, d + 0.72);
-    const plinthDepth = Math.max(0.68, desc.retainingDrop + 0.58);
-    this.addMesh(
-      group,
-      this.sharedBox,
-      this.mats.limestoneDark,
-      0,
-      -plinthDepth * 0.5 + 0.12,
-      0,
-      w + 0.08,
-      plinthDepth,
-      d + 0.08
-    );
+    this.addContactAO(group, w + 0.82, d + 0.82);
+    const plinthDepth = Math.max(0.88, desc.retainingDrop + 0.72);
+    // Heavy weathered stone foundation plinth + projecting stone water-table ledge
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -plinthDepth * 0.5 + 0.14, 0, w + 0.14, plinthDepth, d + 0.14);
+    this.addMesh(group, this.sharedBox, this.mats.limestone, 0, f1H * 0.5, 0, w + 0.02, f1H, d + 0.02);
+    // Stone corner quoins & horizontal masonry cap
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, f1H - 0.03, 0, w + 0.08, 0.08, d + 0.08);
 
-    // Stone ground floor + corner stone quoins
-    this.addMesh(group, this.sharedBox, this.mats.limestone, 0, f1H * 0.5, 0, w, f1H, d);
+    // Seaside houses sprout overhanging wooden docks & tall wooden pilings reaching deep into the water!
+    if (isSeaside) {
+      this.addMesh(group, this.sharedBox, this.mats.cedar, 0, 0.18, d * 0.5 + 0.34, w + 0.18, 0.09, 0.72);
+      for (const px of [-w * 0.48, 0, w * 0.48]) {
+        this.addMesh(group, this.sharedCyl, this.mats.timber, px, -0.68, d * 0.5 + 0.60, 0.06, 1.82, 0.06);
+        this.addMesh(group, this.sharedCyl, this.mats.timber, px, -0.68, d * 0.5 + 0.14, 0.055, 1.82, 0.055);
+      }
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, -0.22, d * 0.5 + 0.60, w * 0.96, 0.05, 0.05, 0, 0, 0.24);
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, -0.22, d * 0.5 + 0.60, w * 0.96, 0.05, 0.05, 0, 0, -0.24);
+    }
 
-    // Jettied cream-plaster upper story with timber corbel brackets
-    const jw = w + 0.14;
-    const jd = d + 0.14;
+    // Overhanging (jettied) cream plaster upper story + 3D dark-brown corbel brackets beneath the overhang!
+    const jw = w + 0.18;
+    const jd = d + 0.18;
     this.addMesh(group, this.sharedBox, this.mats.plaster, 0, f1H + f2H * 0.5, 0, jw, f2H, jd);
 
-    // Dark oak horizontal sill & fascia beams
-    this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + 0.02, 0, jw + 0.05, 0.075, jd + 0.05);
-    this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + f2H, 0, jw + 0.05, 0.075, jd + 0.05);
+    // Dark soffit AO & protruding timber corbels under the jettied overhang
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + 0.01, 0, jw + 0.08, 0.09, jd + 0.08);
+    for (const cx of [-jw * 0.42, 0, jw * 0.42]) {
+      this.addMesh(group, this.sharedBox, this.mats.timber, cx, f1H - 0.09, jd * 0.5 - 0.03, 0.075, 0.16, 0.12, 0.35, 0, 0);
+      this.addMesh(group, this.sharedBox, this.mats.timber, cx, f1H - 0.09, -jd * 0.5 + 0.03, 0.075, 0.16, 0.12, -0.35, 0, 0);
+    }
 
-    // Vertical & diagonal half-timber Tudor framing on front and back
+    // Authentic 3D protruding Fachwerk (half-timbered) cross-beams on ALL 4 walls!
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + f2H, 0, jw + 0.08, 0.085, jd + 0.08);
+    // Horizontal mid-rail beam around all 4 faces
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + f2H * 0.36, 0, jw + 0.065, 0.055, jd + 0.065);
+
+    // Thick vertical corner & central studs
     for (const sx of [-jw * 0.5, 0, jw * 0.5]) {
       for (const sz of [-jd * 0.5, jd * 0.5]) {
-        this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, sz, 0.065, f2H, 0.065);
+        this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, sz, 0.08, f2H + 0.02, 0.08);
       }
     }
-    for (const sz of [-jd * 0.5, jd * 0.5]) {
-      this.addMesh(group, this.sharedBox, this.mats.timber, -jw * 0.25, f1H + f2H * 0.5, sz, 0.05, f2H * 0.95, 0.05, 0, 0, 0.55);
-      this.addMesh(group, this.sharedBox, this.mats.timber, jw * 0.25, f1H + f2H * 0.5, sz, 0.05, f2H * 0.95, 0.05, 0, 0, -0.55);
-    }
     for (const sx of [-jw * 0.5, jw * 0.5]) {
-      this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, 0, 0.065, f2H, 0.065);
+      this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, 0, 0.08, f2H + 0.02, 0.08);
+    }
+    // Protruding diagonal Fachwerk X/V cross-braces on front, back, left & right walls!
+    for (const sz of [-jd * 0.5 - 0.012, jd * 0.5 + 0.012]) {
+      this.addMesh(group, this.sharedBox, this.mats.timber, -jw * 0.25, f1H + f2H * 0.5, sz, 0.062, f2H * 0.96, 0.062, 0, 0, 0.56);
+      this.addMesh(group, this.sharedBox, this.mats.timber, jw * 0.25, f1H + f2H * 0.5, sz, 0.062, f2H * 0.96, 0.062, 0, 0, -0.56);
+    }
+    for (const sx of [-jw * 0.5 - 0.012, jw * 0.5 + 0.012]) {
+      this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, -jd * 0.25, 0.062, f2H * 0.96, 0.062, 0.56, 0, 0);
+      this.addMesh(group, this.sharedBox, this.mats.timber, sx, f1H + f2H * 0.5, jd * 0.25, 0.062, f2H * 0.96, 0.062, -0.56, 0, 0);
     }
 
     let roofY = f1H + f2H;
-    let roofW = jw + 0.28;
-    let roofD = jd + 0.26;
+    let roofW = jw + 0.34;
+    let roofD = jd + 0.32;
     if (f3H > 0) {
-      const tw = jw + 0.06;
-      const td = jd + 0.06;
+      const tw = jw + 0.08;
+      const td = jd + 0.08;
       this.addMesh(group, this.sharedBox, this.mats.plaster, 0, roofY + f3H * 0.5, 0, tw, f3H, td);
-      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + f3H, 0, tw + 0.05, 0.07, td + 0.05);
-      for (const sx of [-tw * 0.5, tw * 0.5]) {
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + f3H, 0, tw + 0.07, 0.08, td + 0.07);
+      for (const sx of [-tw * 0.5, 0, tw * 0.5]) {
         for (const sz of [-td * 0.5, td * 0.5]) {
-          this.addMesh(group, this.sharedBox, this.mats.timber, sx, roofY + f3H * 0.5, sz, 0.065, f3H, 0.065);
+          this.addMesh(group, this.sharedBox, this.mats.timber, sx, roofY + f3H * 0.5, sz, 0.075, f3H, 0.075);
         }
       }
+      for (const sz of [-td * 0.5 - 0.01, td * 0.5 + 0.01]) {
+        this.addMesh(group, this.sharedBox, this.mats.timber, -tw * 0.26, roofY + f3H * 0.5, sz, 0.056, f3H * 0.92, 0.056, 0, 0, 0.52);
+        this.addMesh(group, this.sharedBox, this.mats.timber, tw * 0.26, roofY + f3H * 0.5, sz, 0.056, f3H * 0.92, 0.056, 0, 0, -0.52);
+      }
       roofY += f3H;
-      roofW = tw + 0.28;
-      roofD = td + 0.26;
+      roofW = tw + 0.34;
+      roofD = td + 0.32;
     }
 
-    // Steep gabled roof + ridge beam
     const roofMat = this.getRoofMat(desc.roofTone);
-    const roofH = 0.88 + desc.seed * 0.28;
+    const roofH = 0.94 + desc.seed * 0.28;
     const ridgeFlip = desc.seed > 0.55;
+    // Dark recessed underside roof eave / soffit AO strip so every roof overhang casts crisp grounded depth!
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + 0.01, 0, roofW - 0.04, 0.07, roofD - 0.04);
     if (ridgeFlip) {
-      this.addMesh(group, this.gableRoofGeo, roofMat, 0, roofY - 0.02, 0, roofD, roofH, roofW, 0, Math.PI / 2, 0);
-      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + roofH, 0, roofW + 0.08, 0.08, 0.09);
+      this.addMesh(group, this.gableRoofGeo, roofMat, 0, roofY + 0.02, 0, roofD, roofH, roofW, 0, Math.PI / 2, 0);
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + roofH + 0.02, 0, roofW + 0.08, 0.09, 0.1);
     } else {
-      this.addMesh(group, this.gableRoofGeo, roofMat, 0, roofY - 0.02, 0, roofW, roofH, roofD);
-      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + roofH, 0, 0.09, 0.08, roofD + 0.08);
+      this.addMesh(group, this.gableRoofGeo, roofMat, 0, roofY + 0.02, 0, roofW, roofH, roofD);
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, roofY + roofH + 0.02, 0, 0.1, 0.09, roofD + 0.08);
     }
 
-    // Roof dormer
     if (desc.stories >= 2 && desc.seed > 0.35) {
-      this.addMesh(group, this.sharedBox, this.mats.plaster, 0.2, roofY + 0.28, roofD * 0.28, 0.34, 0.34, 0.36);
-      this.addMesh(group, this.gableRoofGeo, roofMat, 0.2, roofY + 0.44, roofD * 0.28, 0.4, 0.24, 0.44);
-      this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.2, roofY + 0.28, roofD * 0.47, 0.16, 0.18, 0.04);
+      this.addMesh(group, this.sharedBox, this.mats.plaster, 0.22, roofY + 0.30, roofD * 0.28, 0.36, 0.36, 0.38);
+      this.addMesh(group, this.gableRoofGeo, roofMat, 0.22, roofY + 0.47, roofD * 0.28, 0.44, 0.26, 0.48);
+      this.addMullionedWindow(group, 0.22, roofY + 0.30, roofD * 0.47, 0.20, 0.22, 'z+');
     }
 
-    // Stone chimney with cap
     if (desc.hasChimney) {
-      this.addMesh(
-        group,
-        this.sharedBox,
-        this.mats.limestoneDark,
-        -roofW * 0.26,
-        roofY + roofH * 0.65,
-        -roofD * 0.16,
-        0.22,
-        0.78,
-        0.22
-      );
-      this.addMesh(
-        group,
-        this.sharedBox,
-        this.mats.timber,
-        -roofW * 0.26,
-        roofY + roofH * 0.65 + 0.41,
-        -roofD * 0.16,
-        0.28,
-        0.07,
-        0.28
-      );
+      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, -roofW * 0.26, roofY + roofH * 0.65, -roofD * 0.16, 0.24, 0.84, 0.24);
+      this.addMesh(group, this.sharedBox, this.mats.timber, -roofW * 0.26, roofY + roofH * 0.65 + 0.44, -roofD * 0.16, 0.30, 0.08, 0.30);
     }
 
-    // Entrance door with timber porch canopy + framed windows + flower boxes
-    this.addMesh(group, this.sharedBox, this.mats.timber, 0, 0.28, d * 0.5 + 0.02, 0.28, 0.54, 0.06);
-    this.addMesh(group, this.sharedBox, this.mats.cedar, 0, 0.58, d * 0.5 + 0.12, 0.42, 0.06, 0.22, 0.25, 0, 0);
+    // Timber entry door + overhanging shingle porch canopy
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, 0.32, d * 0.5 + 0.03, 0.32, 0.60, 0.07);
+    this.addMesh(group, this.sharedBox, this.mats.cedar, 0, 0.66, d * 0.5 + 0.14, 0.48, 0.07, 0.26, 0.26, 0, 0);
 
     for (const wx of [-jw * 0.26, jw * 0.26]) {
-      // Timber window frame + leaded glass pane
-      this.addMesh(group, this.sharedBox, this.mats.timber, wx, f1H + f2H * 0.52, jd * 0.5 + 0.015, 0.26, 0.29, 0.04);
-      this.addMesh(group, this.sharedBox, this.mats.windowGlow, wx, f1H + f2H * 0.52, jd * 0.5 + 0.03, 0.19, 0.22, 0.04);
-      this.addMesh(group, this.sharedBox, this.mats.timber, wx, f1H + f2H * 0.52, -jd * 0.5 - 0.015, 0.26, 0.29, 0.04);
-      this.addMesh(group, this.sharedBox, this.mats.windowGlow, wx, f1H + f2H * 0.52, -jd * 0.5 - 0.03, 0.19, 0.22, 0.04);
-      // Flower box under window
-      this.addMesh(group, this.sharedBox, this.mats.cedar, wx, f1H + f2H * 0.33, jd * 0.5 + 0.07, 0.28, 0.07, 0.1);
-      this.addMesh(group, this.sharedBox, this.mats.mossCap, wx, f1H + f2H * 0.38, jd * 0.5 + 0.07, 0.24, 0.06, 0.08);
+      this.addMullionedWindow(group, wx, f1H + f2H * 0.54, jd * 0.5, 0.26, 0.30, 'z+');
+      this.addMullionedWindow(group, wx, f1H + f2H * 0.54, -jd * 0.5, 0.26, 0.30, 'z-');
+      this.addMesh(group, this.sharedBox, this.mats.cedar, wx, f1H + f2H * 0.33, jd * 0.5 + 0.08, 0.30, 0.08, 0.11);
+      this.addMesh(group, this.sharedBox, this.mats.mossCap, wx, f1H + f2H * 0.39, jd * 0.5 + 0.08, 0.26, 0.06, 0.09);
     }
 
     if (f3H > 0) {
-      this.addMesh(group, this.sharedBox, this.mats.timber, 0, f1H + f2H + f3H * 0.5, (jd + 0.06) * 0.5 + 0.015, 0.28, 0.29, 0.04);
-      this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0, f1H + f2H + f3H * 0.5, (jd + 0.06) * 0.5 + 0.03, 0.21, 0.22, 0.04);
+      this.addMullionedWindow(group, 0, f1H + f2H + f3H * 0.5, (jd + 0.08) * 0.5, 0.28, 0.30, 'z+');
     }
 
-    // Hanging golden tavern sign
+    // Thick cascading dark-green ivy climbing the stone foundation corner
+    if (desc.seed > 0.42) {
+      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, w * 0.54, 0.42, 0.10, 0.72, 0.92, 1, 0, Math.PI / 2, 0, false);
+    }
+
     if (desc.hasSign) {
-      this.addMesh(group, this.sharedBox, this.mats.timber, jw * 0.36, f1H + 0.12, jd * 0.5 + 0.2, 0.04, 0.04, 0.36);
-      this.addMesh(
-        group,
-        this.sharedCyl,
-        this.mats.goldMetal,
-        jw * 0.36,
-        f1H - 0.05,
-        jd * 0.5 + 0.28,
-        0.14,
-        0.04,
-        0.14,
-        Math.PI / 2,
-        0,
-        0
-      );
+      this.addMesh(group, this.sharedBox, this.mats.timber, jw * 0.38, f1H + 0.14, jd * 0.5 + 0.22, 0.045, 0.045, 0.38);
+      this.addMesh(group, this.sharedCyl, this.mats.goldMetal, jw * 0.38, f1H - 0.04, jd * 0.5 + 0.30, 0.15, 0.04, 0.15, Math.PI / 2, 0, 0);
     }
   }
 
-  // Vaulted stone arcade retaining wall draped with painted emerald ivy curtains!
+  // Tall shared stone cliff retaining wall with recessed dark vaulted stone viaduct arches & dense vertical ivy curtains!
   private addRetainingVault(group: THREE.Group, width: number, depth: number, drop: number): void {
-    this.addContactAO(group, width + 0.72, depth + 0.72);
-    const skirtH = Math.max(0.95, drop + 0.9);
-    this.addMesh(
-      group,
-      this.sharedBox,
-      this.mats.limestoneDark,
-      0,
-      -skirtH * 0.5 + 0.05,
-      0,
-      width,
-      skirtH,
-      depth
-    );
+    this.addContactAO(group, width + 0.9, depth + 0.9);
+    const skirtH = Math.max(1.38, drop + 1.15);
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, -skirtH * 0.5 + 0.06, 0, width, skirtH, depth);
 
-    // Sculpted stone arcade piers & cascading painted ivy curtains
-    if (drop > 0.55) {
-      for (const sx of [-width * 0.42, 0, width * 0.42]) {
-        this.addMesh(group, this.sharedBox, this.mats.limestone, sx, -skirtH * 0.48, depth * 0.53, 0.2, skirtH * 0.94, 0.18);
-        this.addMesh(group, this.sharedBox, this.mats.limestone, sx, -skirtH * 0.48, -depth * 0.53, 0.2, skirtH * 0.94, 0.18);
-      }
-      // Stone arch lintel along top of retaining vault
-      this.addMesh(group, this.sharedBox, this.mats.limestone, 0, -0.06, depth * 0.54, width + 0.12, 0.22, 0.18);
-      this.addMesh(group, this.sharedBox, this.mats.limestone, 0, -0.06, -depth * 0.54, width + 0.12, 0.22, 0.18);
+    // Recessed shadowed stone viaduct archway niches + protruding stone buttress piers on all 4 sides!
+    const archH = Math.min(skirtH * 0.72, 1.05);
+    const archW = width * 0.48;
+    const archD = depth * 0.48;
+    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0, -archH * 0.52 - 0.14, depth * 0.505, archW, archH, 0.06, 0, 0, 0, false);
+    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0, -archH * 0.52 - 0.14, -depth * 0.505, archW, archH, 0.06, 0, 0, 0, false);
+    this.addMesh(group, this.sharedBox, this.mats.windowGlow, width * 0.505, -archH * 0.52 - 0.14, 0, 0.06, archH, archD, 0, 0, 0, false);
+    this.addMesh(group, this.sharedBox, this.mats.windowGlow, -width * 0.505, -archH * 0.52 - 0.14, 0, 0.06, archH, archD, 0, 0, 0, false);
 
-      // Trailing painted emerald ivy sheets cascading down all four rock faces!
-      const ivyH = Math.min(skirtH * 0.95, 1.55);
-      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, -ivyH * 0.42, depth * 0.64, width * 1.05, ivyH, 1, 0, 0, 0, false);
-      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, -ivyH * 0.42, -depth * 0.64, width * 1.05, ivyH, 1, 0, Math.PI, 0, false);
-      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, width * 0.64, -ivyH * 0.42, 0, depth * 1.05, ivyH, 1, 0, Math.PI / 2, 0, false);
-      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, -width * 0.64, -ivyH * 0.42, 0, depth * 1.05, ivyH, 1, 0, -Math.PI / 2, 0, false);
+    // Heavy stone viaduct buttress piers framing each archway
+    for (const sx of [-width * 0.44, width * 0.44]) {
+      this.addMesh(group, this.sharedBox, this.mats.limestone, sx, -skirtH * 0.48, depth * 0.54, 0.28, skirtH * 0.96, 0.22);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, sx, -skirtH * 0.48, -depth * 0.54, 0.28, skirtH * 0.96, 0.22);
     }
+    for (const sz of [-depth * 0.44, depth * 0.44]) {
+      this.addMesh(group, this.sharedBox, this.mats.limestone, width * 0.54, -skirtH * 0.48, sz, 0.22, skirtH * 0.96, 0.28);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, -width * 0.54, -skirtH * 0.48, sz, 0.22, skirtH * 0.96, 0.28);
+    }
+    // Projecting stone cornice molding ledge topping the viaduct arches
+    this.addMesh(group, this.sharedBox, this.mats.limestone, 0, -0.02, 0, width + 0.24, 0.22, depth + 0.24);
+
+    // Thick lush vertical curtains of dark-green hanging ivy cascading down the stone masonry!
+    const ivyH = Math.min(skirtH * 0.96, 1.72);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, -ivyH * 0.36, depth * 0.65, width * 1.14, ivyH, 1, 0, 0, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, -ivyH * 0.36, -depth * 0.65, width * 1.14, ivyH, 1, 0, Math.PI, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, width * 0.65, -ivyH * 0.36, 0, depth * 1.14, ivyH, 1, 0, Math.PI / 2, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, -width * 0.65, -ivyH * 0.36, 0, depth * 1.14, ivyH, 1, 0, -Math.PI / 2, 0, false);
   }
 
   private buildCastleWall(group: THREE.Group, desc: BuildingDescriptor): void {
-    const wallH = 1.68;
-    const wallThick = 0.68;
-    const span = CELL_SIZE + 0.06;
+    const wallH = 1.78;
+    const wallThick = 0.78;
+    const span = CELL_SIZE + 0.10;
 
-    this.addRetainingVault(group, 1.32, 1.32, desc.retainingDrop);
+    this.addRetainingVault(group, CELL_SIZE * 1.06, CELL_SIZE * 1.06, desc.retainingDrop);
 
     if (desc.kind === 'castle_gate') {
-      this.addMesh(group, this.sharedBox, this.mats.limestone, -0.52, wallH * 0.55, 0, 0.48, wallH * 1.1, 0.96);
-      this.addMesh(group, this.sharedBox, this.mats.limestone, 0.52, wallH * 0.55, 0, 0.48, wallH * 1.1, 0.96);
-      this.addMesh(group, this.sharedBox, this.mats.limestone, 0, wallH * 0.95, 0, 1.54, 0.66, 1.04);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, -0.52, wallH * 0.55, 0, 0.50, wallH * 1.12, 1.02);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, 0.52, wallH * 0.55, 0, 0.50, wallH * 1.12, 1.02);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, 0, wallH * 0.96, 0, 1.56, 0.68, 1.08);
+      // Recessed dark arch interior shadow under gatehouse
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, wallH * 0.62, 0, 0.56, 0.14, 1.04);
       for (let mx = -0.62; mx <= 0.63; mx += 0.31) {
-        this.addMesh(group, this.sharedBox, this.mats.limestone, mx, wallH * 1.32, 0.44, 0.18, 0.24, 0.18);
-        this.addMesh(group, this.sharedBox, this.mats.limestone, mx, wallH * 1.32, -0.44, 0.18, 0.24, 0.18);
+        this.addMesh(group, this.sharedBox, this.mats.limestone, mx, wallH * 1.34, 0.46, 0.18, 0.24, 0.18);
+        this.addMesh(group, this.sharedBox, this.mats.limestone, mx, wallH * 1.34, -0.46, 0.18, 0.24, 0.18);
       }
+      this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0.58, 0.88, 0.54, 0.72, 1.35, 1, 0, 0, 0, false);
       return;
     }
 
-    this.addMesh(group, this.sharedBox, this.mats.limestone, 0, wallH * 0.5, 0, wallThick + 0.12, wallH, wallThick + 0.12);
+    this.addMesh(group, this.sharedBox, this.mats.limestone, 0, wallH * 0.5, 0, wallThick + 0.14, wallH, wallThick + 0.14);
 
     group.rotation.y = 0;
     const halfSpan = span * 0.5;
@@ -894,45 +1125,36 @@ export class ProceduralAssetFactory {
       const sx = dx !== 0 ? halfSpan : wallThick;
       const sz = dz !== 0 ? halfSpan : wallThick;
       this.addMesh(group, this.sharedBox, this.mats.limestone, dx * halfSpan * 0.5, wallH * 0.5, dz * halfSpan * 0.5, sx, wallH, sz);
-      this.addMesh(
-        group,
-        this.sharedBox,
-        this.mats.limestone,
-        dx * halfSpan * 0.55 + (dz !== 0 ? 0.24 : 0),
-        wallH + 0.14,
-        dz * halfSpan * 0.55 + (dx !== 0 ? 0.24 : 0),
-        0.2,
-        0.26,
-        0.2
-      );
-      this.addMesh(
-        group,
-        this.sharedBox,
-        this.mats.limestone,
-        dx * halfSpan * 0.55 - (dz !== 0 ? 0.24 : 0),
-        wallH + 0.14,
-        dz * halfSpan * 0.55 - (dx !== 0 ? 0.24 : 0),
-        0.2,
-        0.26,
-        0.2
-      );
+      // Recessed stone machicolation cornice shadow band beneath battlements
+      this.addMesh(group, this.sharedBox, this.mats.limestoneDark, dx * halfSpan * 0.5, wallH - 0.10, dz * halfSpan * 0.5, sx + 0.08, 0.14, sz + 0.08);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, dx * halfSpan * 0.55 + (dz !== 0 ? 0.26 : 0), wallH + 0.14, dz * halfSpan * 0.55 + (dx !== 0 ? 0.26 : 0), 0.22, 0.26, 0.22);
+      this.addMesh(group, this.sharedBox, this.mats.limestone, dx * halfSpan * 0.55 - (dz !== 0 ? 0.26 : 0), wallH + 0.14, dz * halfSpan * 0.55 - (dx !== 0 ? 0.26 : 0), 0.22, 0.26, 0.22);
     }
 
-    for (const ox of [-0.26, 0.26]) {
-      for (const oz of [-0.26, 0.26]) {
-        this.addMesh(group, this.sharedBox, this.mats.limestone, ox, wallH + 0.14, oz, 0.18, 0.25, 0.18);
+    for (const ox of [-0.28, 0.28]) {
+      for (const oz of [-0.28, 0.28]) {
+        this.addMesh(group, this.sharedBox, this.mats.limestone, ox, wallH + 0.14, oz, 0.20, 0.26, 0.20);
       }
     }
+
+    // Thick cascading ivy curtains draping down both sides of curtain wall
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, wallH * 0.56, wallThick * 0.58, 1.05, 1.38, 1, 0, 0, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, wallH * 0.56, -wallThick * 0.58, 1.05, 1.38, 1, 0, Math.PI, 0, false);
   }
 
+  // Tall, slender, varied fairytale spire tower (no more fat repetitive stubby cylinders!)
   private buildCastleTower(group: THREE.Group, desc: BuildingDescriptor): void {
-    const radius = 0.62;
-    const towerH = 2.65 + desc.seed * 0.55;
+    const radius = 0.44 + desc.seed * 0.08;
+    const towerH = 3.25 + desc.seed * 0.90;
 
-    this.addRetainingVault(group, 1.35, 1.35, desc.retainingDrop);
+    this.addRetainingVault(group, CELL_SIZE * 1.06, CELL_SIZE * 1.06, desc.retainingDrop);
 
-    this.addMesh(group, this.sharedCyl, this.mats.limestone, 0, towerH * 0.5, 0, radius, towerH, radius);
-    this.addMesh(group, this.sharedCyl, this.mats.limestoneDark, 0, towerH - 0.1, 0, radius + 0.1, 0.24, radius + 0.1);
+    // Square weathered stone base turret transitioning into slender cylindrical upper spire!
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, 0.62, 0, 1.12, 1.24, 1.12);
+    this.addMesh(group, this.sharedCyl, this.mats.limestone, 0, towerH * 0.52, 0, radius, towerH, radius);
+    // Projecting upper gallery corbel ring + dark shadow underside
+    this.addMesh(group, this.sharedCyl, this.mats.timber, 0, towerH - 0.16, 0, radius + 0.10, 0.08, radius + 0.10);
+    this.addMesh(group, this.sharedCyl, this.mats.limestoneDark, 0, towerH - 0.04, 0, radius + 0.12, 0.22, radius + 0.12);
 
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
@@ -940,23 +1162,23 @@ export class ProceduralAssetFactory {
         group,
         this.sharedBox,
         this.mats.limestone,
-        Math.cos(a) * (radius + 0.03),
-        towerH + 0.14,
-        Math.sin(a) * (radius + 0.03),
-        0.2,
-        0.28,
-        0.2,
+        Math.cos(a) * (radius + 0.05),
+        towerH + 0.16,
+        Math.sin(a) * (radius + 0.05),
+        0.16,
+        0.24,
+        0.16,
         0,
         -a,
         0
       );
     }
 
-    if (desc.seed > 0.26) {
-      const spireMat = desc.seed > 0.72 ? this.mats.roofSlate : this.mats.roofTerracotta;
-      this.addMesh(group, this.sharedCone, spireMat, 0, towerH + 0.78, 0, radius + 0.15, 1.48, radius + 0.15);
-      this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, towerH + 1.58, 0, 0.035, 0.34, 0.035);
-    }
+    // Tall slender muted weathered spire cone (slate blue / weathered mauve / dusty terracotta)
+    const spireMat = this.getRoofMat(desc.roofTone);
+    const spireH = 1.85 + desc.seed * 0.45;
+    this.addMesh(group, this.sharedCone, spireMat, 0, towerH + spireH * 0.5 + 0.04, 0, radius + 0.18, spireH, radius + 0.18);
+    this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, towerH + spireH + 0.22, 0, 0.032, 0.42, 0.032);
 
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
@@ -965,10 +1187,10 @@ export class ProceduralAssetFactory {
         this.sharedBox,
         this.mats.windowGlow,
         Math.cos(a) * (radius + 0.015),
-        towerH * 0.68,
+        towerH * 0.72,
         Math.sin(a) * (radius + 0.015),
-        0.13,
-        0.34,
+        0.12,
+        0.38,
         0.07,
         0,
         -a + Math.PI / 2,
@@ -976,48 +1198,64 @@ export class ProceduralAssetFactory {
       );
     }
 
-    // Painted trailing ivy clinging cleanly to tower masonry
-    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, radius + 0.04, 0.85, 0, 0.9, 1.45, 1, 0, Math.PI / 2, 0, false);
+    // Lush trailing dark-green ivy climbing up the stone tower base
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, radius + 0.08, 1.15, 0, 0.96, 1.85, 1, 0, Math.PI / 2, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, 0, 0.95, -radius - 0.08, 0.88, 1.55, 1, 0, Math.PI, 0, false);
 
     if (desc.hasBanner) {
-      this.addMesh(group, this.sharedBox, this.mats.bannerGold, 0, towerH * 0.65, radius + 0.08, 0.24, 0.95, 0.03, 0, 0, 0, false);
+      this.addMesh(group, this.sharedBox, this.mats.bannerGold, 0, towerH * 0.62, radius + 0.10, 0.22, 1.05, 0.03, 0, 0, 0, false);
     }
   }
 
+  // Unified terraced stone castle keep halls & vaulted wings fusing across adjacent castle tiles!
   private buildPalacePiece(group: THREE.Group, desc: BuildingDescriptor): void {
     const isKeep = desc.kind === 'palace_keep';
-    const w = CELL_SIZE * 1.02;
-    const d = CELL_SIZE * 1.02;
-    const h = isKeep ? 2.55 + desc.seed * 0.45 : 1.95 + desc.seed * 0.3;
+    const w = CELL_SIZE * 1.12; // Slightly overlaps adjacent tile so castles fuse into unified massing!
+    const d = CELL_SIZE * 1.12;
+    const h = isKeep ? 2.45 + desc.seed * 0.42 : 1.85 + desc.seed * 0.30;
 
     this.addRetainingVault(group, w + 0.06, d + 0.06, desc.retainingDrop);
 
     this.addMesh(group, this.sharedBox, this.mats.limestone, 0, h * 0.5, 0, w, h, d);
-    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, h * 0.56, 0, w + 0.08, 0.1, d + 0.08);
-    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, h - 0.04, 0, w + 0.1, 0.12, d + 0.1);
+    // Horizontal stone stringcourses & corner stone buttress pilasters
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, h * 0.52, 0, w + 0.08, 0.10, d + 0.08);
+    this.addMesh(group, this.sharedBox, this.mats.limestoneDark, 0, h - 0.04, 0, w + 0.12, 0.14, d + 0.12);
+    // Dark roof eave shadow cornice under overhanging castle roof
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, h + 0.02, 0, w + 0.16, 0.08, d + 0.16);
 
-    for (const side of [-1, 1]) {
-      for (const off of [-0.38, 0.38]) {
-        this.addMesh(group, this.sharedBox, this.mats.windowGlow, off, h * 0.72, side * (d * 0.5 + 0.02), 0.2, 0.44, 0.05);
-        this.addMesh(group, this.sharedBox, this.mats.windowGlow, side * (w * 0.5 + 0.02), h * 0.72, off, 0.05, 0.44, 0.2);
+    for (const off of [-0.38, 0.38]) {
+      this.addMullionedWindow(group, off, h * 0.72, d * 0.5, 0.24, 0.48, 'z+');
+      this.addMullionedWindow(group, off, h * 0.72, -d * 0.5, 0.24, 0.48, 'z-');
+      this.addMullionedWindow(group, w * 0.5, h * 0.72, off, 0.24, 0.48, 'x+');
+      this.addMullionedWindow(group, -w * 0.5, h * 0.72, off, 0.24, 0.48, 'x-');
+    }
+
+    const roofMat = this.getRoofMat(desc.roofTone);
+    const roofH = isKeep ? 1.32 : 0.98;
+    // Broad pitched European castle keep roof (gable hall + cross-gable dormer!)
+    this.addMesh(group, this.gableRoofGeo, roofMat, 0, h + 0.03, 0, w + 0.26, roofH, d + 0.24);
+    this.addMesh(group, this.sharedBox, this.mats.timber, 0, h + roofH + 0.03, 0, 0.10, 0.09, d + 0.28);
+
+    if (isKeep) {
+      this.addMesh(group, this.gableRoofGeo, roofMat, 0, h + 0.03, 0, d + 0.20, roofH * 0.88, w * 0.74, 0, Math.PI / 2, 0);
+      this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, h + roofH + 0.16, 0, 0.038, 0.38, 0.038);
+
+      // Only occasional tall slender corner pinnacle turret on grand keep
+      if (desc.seed > 0.48) {
+        const tx = w * 0.44;
+        const tz = d * 0.44;
+        this.addMesh(group, this.sharedCyl, this.mats.limestone, tx, h * 0.68, tz, 0.28, h * 1.25, 0.28);
+        this.addMesh(group, this.sharedCone, this.mats.roofSlate, tx, h * 1.32 + 0.62, tz, 0.34, 1.24, 0.34);
+        this.addMesh(group, this.sharedCyl, this.mats.goldMetal, tx, h * 1.32 + 1.32, tz, 0.026, 0.26, 0.026);
       }
     }
 
-    const roofH = isKeep ? 1.28 : 0.96;
-    this.addMesh(group, this.hipRoofGeo, this.mats.roofTerracotta, 0, h, 0, w + 0.18, roofH, d + 0.18);
-    if (isKeep) {
-      this.addMesh(group, this.gableRoofGeo, this.mats.roofTerracotta, 0, h, 0, w + 0.22, roofH * 0.92, d * 0.76);
-      this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, h + roofH + 0.12, 0, 0.04, 0.36, 0.04);
-
-      const tx = w * 0.44;
-      const tz = d * 0.44;
-      this.addMesh(group, this.sharedCyl, this.mats.limestone, tx, h * 0.62, tz, 0.32, h * 1.15, 0.32);
-      this.addMesh(group, this.sharedCone, this.mats.roofTerracotta, tx, h * 1.2 + 0.48, tz, 0.38, 0.96, 0.38);
-      this.addMesh(group, this.sharedCyl, this.mats.goldMetal, tx, h * 1.2 + 1.04, tz, 0.03, 0.24, 0.03);
-    }
+    // Thick cascading vertical ivy curtains draping down palace stonework
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, w * 0.54, h * 0.36, -0.22, 0.96, 1.48, 1, 0, Math.PI / 2, 0, false);
+    this.addMesh(group, this.sharedPlane, this.mats.ivySheet, -0.20, h * 0.32, d * 0.54, 0.92, 1.38, 1, 0, 0, 0, false);
 
     if (desc.hasBanner) {
-      this.addMesh(group, this.sharedBox, this.mats.bannerGold, 0, h * 0.62, d * 0.5 + 0.06, 0.26, 1.08, 0.03, 0, 0, 0, false);
+      this.addMesh(group, this.sharedBox, this.mats.bannerGold, 0, h * 0.60, d * 0.5 + 0.07, 0.26, 1.12, 0.03, 0, 0, 0, false);
     }
   }
 
@@ -1037,7 +1275,6 @@ export class ProceduralAssetFactory {
     const deckMat = desc.isStone ? this.mats.limestone : this.mats.cedar;
     const railMat = desc.isStone ? this.mats.limestoneDark : this.mats.timber;
 
-    // Grounded stone/timber shore abutments at both ends so bridges anchor solidly into small islands!
     for (const endSign of [-1, 1]) {
       const ax = endSign * (totalLen * 0.47);
       this.addMesh(group, this.sharedBox, this.mats.limestoneDark, ax, -0.25, 0, 0.65, 0.95, width + 0.22);
@@ -1056,10 +1293,8 @@ export class ProceduralAssetFactory {
       const segLen = Math.hypot(x1 - x0, y1 - y0) + 0.04;
       const pitch = Math.atan2(y1 - y0, x1 - x0);
 
-      // Curved deck plank / stone voussoir
       this.addMesh(group, this.sharedBox, deckMat, xm, ym, 0, segLen, 0.15, width, 0, 0, pitch);
 
-      // Bowed side stringer beam + curved handrails + balusters
       for (const side of [-1, 1]) {
         const rz = side * (width * 0.5 - 0.05);
         this.addMesh(group, this.sharedBox, railMat, xm, ym - 0.09, rz, segLen + 0.04, 0.12, 0.09, 0, 0, pitch);
@@ -1069,21 +1304,10 @@ export class ProceduralAssetFactory {
         }
       }
 
-      // Submerged timber pilings with cross-brace near ends (open central arch for sailboats!)
       if ((tm > 0.13 && tm < 0.23) || (tm > 0.77 && tm < 0.87)) {
         for (const side of [-1, 1]) {
           const pilingH = ym + 1.45;
-          this.addMesh(
-            group,
-            this.sharedCyl,
-            railMat,
-            xm,
-            ym - pilingH * 0.5,
-            side * (width * 0.42),
-            0.085,
-            pilingH,
-            0.085
-          );
+          this.addMesh(group, this.sharedCyl, railMat, xm, ym - pilingH * 0.5, side * (width * 0.42), 0.085, pilingH, 0.085);
         }
       }
     }
@@ -1097,149 +1321,92 @@ export class ProceduralAssetFactory {
     group.rotation.y = Math.atan2(desc.dirX, desc.dirZ);
 
     const len = desc.length;
-    const width = 1.08;
+    const width = 1.14;
 
-    this.addMesh(group, this.sharedBox, this.mats.cedar, 0, 0, len * 0.35, width, 0.1, len);
+    // Weathered timber plank deck + dark side stringer beams
+    this.addMesh(group, this.sharedBox, this.mats.cedar, 0, 0, len * 0.35, width, 0.11, len);
+    this.addMesh(group, this.sharedBox, this.mats.timber, -width * 0.49, -0.04, len * 0.35, 0.07, 0.14, len);
+    this.addMesh(group, this.sharedBox, this.mats.timber, width * 0.49, -0.04, len * 0.35, 0.07, 0.14, len);
 
+    // Tall wooden pilings reaching deep down into the water + bollard caps rising above deck!
     for (const lz of [-len * 0.05, len * 0.35, len * 0.78]) {
-      for (const sx of [-width * 0.44, width * 0.44]) {
-        this.addMesh(group, this.sharedCyl, this.mats.timber, sx, -0.5, lz, 0.07, 1.38, 0.07);
+      for (const sx of [-width * 0.45, width * 0.45]) {
+        this.addMesh(group, this.sharedCyl, this.mats.timber, sx, -0.72, lz, 0.072, 1.92, 0.072);
       }
+      // Underwater cross-brace beam tying pilings visually
+      this.addMesh(group, this.sharedBox, this.mats.timber, 0, -0.35, lz, width * 0.92, 0.055, 0.055);
     }
 
-    // Crates, barrel & mooring bollard
     this.addMesh(group, this.sharedBox, this.mats.driftwood, -0.26, 0.18, len * 0.55, 0.24, 0.24, 0.24);
     this.addMesh(group, this.sharedBox, this.mats.cedar, -0.22, 0.37, len * 0.52, 0.18, 0.16, 0.18, 0, 0.4, 0);
     this.addMesh(group, this.sharedCyl, this.mats.driftwood, 0.25, 0.18, len * 0.68, 0.11, 0.26, 0.11);
 
-    // Harbor lantern post
-    this.addMesh(group, this.sharedCyl, this.mats.timber, 0.34, 0.42, len * 0.8, 0.035, 0.78, 0.035);
-    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.34, 0.8, len * 0.8, 0.1, 0.13, 0.1, 0, 0, 0, false);
+    this.addMesh(group, this.sharedCyl, this.mats.timber, 0.36, 0.44, len * 0.8, 0.036, 0.82, 0.036);
+    this.addMesh(group, this.sharedBox, this.mats.windowGlow, 0.36, 0.84, len * 0.8, 0.1, 0.13, 0.1, 0, 0, 0, false);
 
     return group;
   }
 
-  // ==================== HAND-PAINTED ILLUSTRATED FLORA (NO CONES OR SPHERES!) ====================
+  // ==================== CRISP HIGH-CONTRAST PAINTERLY TREES (TALL SPRUCE PINES, SCALLOPED OAKS, SMALL CHERRY ACCENTS) ====================
 
   public createTreeMesh(desc: TreeDescriptor): THREE.Group {
     const group = new THREE.Group();
     group.position.set(desc.x, desc.y - 0.06, desc.z);
     group.rotation.y = desc.rotation;
     const s = desc.scale;
+    const variantIdx = desc.seed > 0.5 ? 1 : 0;
 
     if (desc.kind === 'pine') {
-      this.addContactAO(group, 1.95 * s, 1.95 * s, 0.09);
-      // Painterly multi-tree coastal spruce grove (hero tall conifer + smaller side sapling!)
-      this.addPineTree(group, 0, 0, 0, s * 1.05, desc.seed);
-      const ox = (desc.seed - 0.5) * 0.75;
-      const oz = (((desc.seed * 13) % 1) - 0.5) * 0.75;
-      this.addPineTree(group, ox + 0.36, 0, oz - 0.28, s * 0.68, desc.seed + 0.3);
+      this.addContactAO(group, 1.85 * s, 1.85 * s, 0.09);
+      // Tall, slender deep-spruce pine with clearly visible dark-brown trunk anchoring the bright meadow!
+      this.addMesh(group, this.sharedCyl, this.mats.bark, 0, 1.45 * s, 0, 0.075 * s, 2.95 * s, 0.075 * s);
+      const canopy = new THREE.Mesh(this.pineCloudGeos[variantIdx], this.mats.pineCanopy);
+      canopy.scale.set(s * 1.05, s * 1.18, s * 1.05);
+      canopy.castShadow = true;
+      canopy.receiveShadow = false;
+      group.add(canopy);
+
+      // Companion smaller coastal spruce sapling
+      const ox = (desc.seed - 0.5) * 0.68 + 0.34;
+      const oz = (((desc.seed * 13) % 1) - 0.5) * 0.68 - 0.24;
+      this.addMesh(group, this.sharedCyl, this.mats.bark, ox, 0.92 * s, oz, 0.052 * s, 1.88 * s, 0.052 * s);
+      const sideCanopy = new THREE.Mesh(this.pineCloudGeos[1 - variantIdx], this.mats.pineCanopy);
+      sideCanopy.position.set(ox, 0, oz);
+      sideCanopy.rotation.y = 1.9;
+      sideCanopy.scale.set(s * 0.68, s * 0.78, s * 0.68);
+      sideCanopy.castShadow = true;
+      sideCanopy.receiveShadow = false;
+      group.add(sideCanopy);
     } else if (desc.kind === 'pink') {
-      this.addContactAO(group, 2.05 * s, 2.05 * s, 0.09);
-      this.addPaintedCanopyTree(
-        group,
-        s,
-        this.mats.pinkCardDark,
-        this.mats.pinkCardMid,
-        this.mats.pinkCardLight,
-        true
-      );
+      // Compact, delicate scattered pink cherry-blossom accent tree (never a giant cotton-candy blob!)
+      const ps = s * 0.72;
+      this.addContactAO(group, 1.55 * ps, 1.55 * ps, 0.09);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, 0, 0.62 * ps, 0, 0.085 * ps, 1.28 * ps, 0.095 * ps, 0, 0, 0.08);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, 0.16 * ps, 0.96 * ps, 0.05 * ps, 0.045 * ps, 0.56 * ps, 0.045 * ps, 0.12, 0, -0.46);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, -0.15 * ps, 0.92 * ps, -0.05 * ps, 0.045 * ps, 0.54 * ps, 0.045 * ps, -0.1, 0, 0.44);
+
+      const canopy = new THREE.Mesh(this.broadleafCloudGeos[variantIdx], this.mats.pinkCanopy);
+      canopy.scale.set(ps * 0.96, ps * 0.94, ps * 0.96);
+      canopy.castShadow = true;
+      canopy.receiveShadow = false;
+      group.add(canopy);
     } else {
-      this.addContactAO(group, 2.1 * s, 2.1 * s, 0.09);
-      this.addPaintedCanopyTree(
-        group,
-        s,
-        this.mats.oakCardDark,
-        this.mats.oakCardMid,
-        this.mats.oakCardLight,
-        false
-      );
+      this.addContactAO(group, 2.25 * s, 2.25 * s, 0.09);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, 0, 0.66 * s, 0, 0.11 * s, 1.38 * s, 0.12 * s, 0, 0, 0.03);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, 0.20 * s, 1.04 * s, 0.06 * s, 0.058 * s, 0.64 * s, 0.058 * s, 0.14, 0, -0.48);
+      this.addMesh(group, this.sharedCyl, this.mats.bark, -0.18 * s, 1.00 * s, -0.05 * s, 0.058 * s, 0.60 * s, 0.058 * s, -0.12, 0, 0.45);
+
+      const canopy = new THREE.Mesh(this.broadleafCloudGeos[variantIdx], this.mats.oakCanopy);
+      canopy.scale.set(s * 1.12, s * 1.06, s * 1.12);
+      canopy.castShadow = true;
+      canopy.receiveShadow = false;
+      group.add(canopy);
     }
 
     return group;
   }
 
-  private addPineTree(
-    parent: THREE.Group,
-    ox: number,
-    oy: number,
-    oz: number,
-    s: number,
-    seed: number
-  ): void {
-    // Slender tapering trunk
-    this.addMesh(parent, this.sharedCyl, this.mats.bark, ox, oy + 0.9 * s, oz, 0.07 * s, 1.9 * s, 0.07 * s);
-
-    // 4 stacked crossed feathery painted pine-bough clusters tapering into an atmospheric fairytale spire!
-    const tiers: { y: number; w: number; h: number; mat: THREE.Material; rot: number }[] = [
-      { y: 1.15, w: 1.55, h: 1.45, mat: this.mats.pineCardDark, rot: seed * 3.1 },
-      { y: 1.85, w: 1.32, h: 1.32, mat: this.mats.pineCardMid, rot: seed * 3.1 + 0.8 },
-      { y: 2.48, w: 1.02, h: 1.18, mat: this.mats.pineCardMid, rot: seed * 3.1 + 1.6 },
-      { y: 3.02, w: 0.72, h: 0.98, mat: this.mats.pineCardLight, rot: seed * 3.1 + 2.4 },
-    ];
-
-    for (const t of tiers) {
-      this.addMesh(
-        parent,
-        this.crossedCardGeo,
-        t.mat,
-        ox,
-        oy + t.y * s,
-        oz,
-        t.w * s,
-        t.h * s,
-        t.w * s,
-        0,
-        t.rot,
-        0
-      );
-    }
-  }
-
-  // Hand-painted billowing deciduous / sakura canopy assembled from crossed painterly leaf-cluster cards!
-  private addPaintedCanopyTree(
-    group: THREE.Group,
-    s: number,
-    matDark: THREE.Material,
-    matMid: THREE.Material,
-    matLight: THREE.Material,
-    isSakura: boolean
-  ): void {
-    // Sculpted trunk + crooked storybook branches
-    this.addMesh(group, this.sharedCyl, this.mats.bark, 0, 0.58 * s, 0, 0.1 * s, 1.2 * s, 0.12 * s, 0, 0, isSakura ? 0.08 : 0.03);
-    this.addMesh(group, this.sharedCyl, this.mats.bark, 0.2 * s, 0.98 * s, 0.06 * s, 0.055 * s, 0.62 * s, 0.055 * s, 0.14, 0, -0.48);
-    this.addMesh(group, this.sharedCyl, this.mats.bark, -0.18 * s, 0.94 * s, -0.05 * s, 0.055 * s, 0.58 * s, 0.055 * s, -0.12, 0, 0.45);
-
-    // 7 volumetric painterly leaf-cluster cards arranged in a soft billowing gouache crown
-    const puffs: [number, number, number, number, THREE.Material, number][] = [
-      [0, 1.48, 0, 1.38, matMid, 0.2],
-      [0.48, 1.32, 0.2, 1.05, matLight, 1.1],
-      [-0.46, 1.34, -0.16, 1.08, matMid, 2.0],
-      [0.18, 1.2, -0.44, 0.98, matDark, 2.8],
-      [-0.22, 1.22, 0.42, 0.98, matDark, 0.7],
-      [0.08, 1.84, 0.06, 0.98, matLight, 1.5],
-      [-0.14, 1.66, -0.22, 0.92, matLight, 2.5],
-    ];
-
-    for (const [px, py, pz, pr, mat, ry] of puffs) {
-      this.addMesh(
-        group,
-        this.crossedCardGeo,
-        mat,
-        px * s,
-        py * s,
-        pz * s,
-        pr * s,
-        pr * 0.88 * s,
-        pr * s,
-        0,
-        ry,
-        0
-      );
-    }
-  }
-
-  // ==================== ROCKS, WATERFALLS & PROPS ====================
+  // ==================== MOSSY BOULDERS & GARDEN PROPS (WATERFALLS REMOVED) ====================
 
   public createRockMesh(desc: RockDescriptor): THREE.Group {
     const group = new THREE.Group();
@@ -1247,90 +1414,18 @@ export class ProceduralAssetFactory {
     group.rotation.y = desc.rotation;
     const s = desc.scale;
 
-    if (desc.isSpring) {
-      this.addMesh(group, this.sharedCyl, this.mats.waterBasin, 0, 0.14, 0, 0.66, 0.16, 0.66, 0, 0, 0, false);
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2;
-        this.addMesh(
-          group,
-          this.sharedDodeca,
-          this.mats.rockMat,
-          Math.cos(a) * 0.62,
-          0.18 + (i % 2) * 0.08,
-          Math.sin(a) * 0.62,
-          0.32,
-          0.26,
-          0.28,
-          i,
-          a,
-          0
-        );
-      }
-    } else {
-      this.addContactAO(group, 1.55 * s, 1.45 * s, 0.13);
-      this.addMesh(group, this.sharedDodeca, this.mats.rockMat, 0, 0.26 * s, 0, 0.62 * s, 0.38 * s, 0.54 * s, 0.2, 0.5, 0.1);
-      this.addMesh(group, this.sharedDodeca, this.mats.mossCap, 0.02 * s, 0.44 * s, 0, 0.46 * s, 0.14 * s, 0.42 * s);
-      this.addMesh(group, this.sharedDodeca, this.mats.rockMat, 0.46 * s, 0.16 * s, 0.26 * s, 0.36 * s, 0.24 * s, 0.32 * s, 0.5, 1.2, 0);
-      this.addMesh(group, this.sharedDodeca, this.mats.rockMat, -0.38 * s, 0.15 * s, -0.22 * s, 0.28 * s, 0.2 * s, 0.26 * s, 0.1, 2.4, 0.2);
-    }
+    this.addContactAO(group, 1.55 * s, 1.45 * s, 0.13);
+    this.addMesh(group, this.sharedDodeca, this.mats.rockMat, 0, 0.26 * s, 0, 0.62 * s, 0.38 * s, 0.54 * s, 0.2, 0.5, 0.1);
+    this.addMesh(group, this.sharedDodeca, this.mats.mossCap, 0.02 * s, 0.44 * s, 0, 0.46 * s, 0.14 * s, 0.42 * s);
+    this.addMesh(group, this.sharedDodeca, this.mats.rockMat, 0.46 * s, 0.16 * s, 0.26 * s, 0.36 * s, 0.24 * s, 0.32 * s, 0.5, 1.2, 0);
+    this.addMesh(group, this.sharedDodeca, this.mats.rockMat, -0.38 * s, 0.15 * s, -0.22 * s, 0.28 * s, 0.2 * s, 0.26 * s, 0.1, 2.4, 0.2);
 
     return group;
   }
 
-  public createWaterfallMesh(desc: WaterfallDescriptor): THREE.Group {
-    const group = new THREE.Group();
-
-    const dx = desc.bottomX - desc.topX;
-    const dy = desc.bottomY - desc.topY;
-    const dz = desc.bottomZ - desc.topZ;
-    const horizDist = Math.hypot(dx, dz);
-
-    const segs = 14;
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    const perpX = -desc.dirZ;
-    const perpZ = desc.dirX;
-    const hw = desc.width * 0.5;
-
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const easeH = Math.pow(t, 0.65);
-      const easeY = t * t;
-      const cx = desc.topX + desc.dirX * (horizDist * easeH);
-      const cz = desc.topZ + desc.dirZ * (horizDist * easeH);
-      const cy = desc.topY + dy * easeY;
-
-      const spread = 1.0 + t * 0.35;
-      positions.push(
-        cx - perpX * hw * spread, cy, cz - perpZ * hw * spread,
-        cx + perpX * hw * spread, cy, cz + perpZ * hw * spread
-      );
-      uvs.push(0, 1 - t, 1, 1 - t);
-
-      if (i < segs) {
-        const b = i * 2;
-        indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-
-    const ribbon = new THREE.Mesh(geo, this.mats.waterfallMat);
-    ribbon.renderOrder = 3;
-    group.add(ribbon);
-
-    const pool = new THREE.Mesh(new THREE.CircleGeometry(desc.width * 0.85, 16), this.mats.waterBasin);
-    pool.rotation.x = -Math.PI / 2;
-    pool.position.set(desc.bottomX, Math.max(0.05, desc.bottomY + 0.05), desc.bottomZ);
-    group.add(pool);
-
-    return group;
+  public createWaterfallMesh(_desc: WaterfallDescriptor): THREE.Group {
+    // Waterfalls removed per user request
+    return new THREE.Group();
   }
 
   public createPropMesh(desc: PropDescriptor): THREE.Group {
@@ -1339,6 +1434,7 @@ export class ProceduralAssetFactory {
     group.rotation.y = desc.rotation;
 
     if (desc.kind === 'gazebo') {
+      this.addContactAO(group, 1.9, 1.9);
       const hex = new THREE.CylinderGeometry(0.68, 0.72, 0.14, 6);
       this.addMesh(group, hex, this.mats.limestone, 0, 0.06, 0, 1, 1, 1);
       for (let i = 0; i < 6; i++) {
@@ -1349,6 +1445,7 @@ export class ProceduralAssetFactory {
       this.addMesh(group, roof, this.mats.roofTerracotta, 0, 1.3, 0, 1, 1, 1);
       this.addMesh(group, this.sharedCyl, this.mats.goldMetal, 0, 1.65, 0, 0.03, 0.2, 0.03);
     } else if (desc.kind === 'fountain') {
+      this.addContactAO(group, 1.95, 1.95);
       this.addMesh(group, this.sharedCyl, this.mats.limestone, 0, 0.18, 0, 0.78, 0.36, 0.78);
       this.addMesh(group, this.sharedCyl, this.mats.waterBasin, 0, 0.34, 0, 0.66, 0.08, 0.66, 0, 0, 0, false);
       this.addMesh(group, this.sharedCyl, this.mats.limestone, 0, 0.62, 0, 0.18, 0.62, 0.18);
@@ -1356,12 +1453,15 @@ export class ProceduralAssetFactory {
       this.addMesh(group, this.sharedCyl, this.mats.waterBasin, 0, 0.94, 0, 0.34, 0.06, 0.34, 0, 0, 0, false);
       this.addMesh(group, this.sharedCyl, this.mats.limestoneDark, 0, 1.12, 0, 0.1, 0.32, 0.1);
     } else {
-      // Painterly flowering shrub bush using crossed painted leaf cards + blooms
-      this.addMesh(group, this.crossedCardGeo, this.mats.oakCardMid, -0.24, 0.32, 0.1, 0.72, 0.56, 0.72);
-      this.addMesh(group, this.crossedCardGeo, this.mats.oakCardLight, 0.24, 0.28, -0.14, 0.64, 0.52, 0.64, 0, 1.1, 0);
-      this.addMesh(group, this.sharedDodeca, this.mats.flowerRed, -0.22, 0.46, 0.14, 0.09, 0.08, 0.09);
-      this.addMesh(group, this.sharedDodeca, this.mats.flowerGold, 0.24, 0.42, -0.12, 0.09, 0.08, 0.09);
-      this.addMesh(group, this.sharedDodeca, this.mats.flowerLilac, 0.02, 0.38, 0.24, 0.09, 0.08, 0.09);
+      // Painterly 16-card flowering shrub cloud + pastel blooms
+      this.addContactAO(group, 1.35, 1.35);
+      const bush = new THREE.Mesh(this.bushCloudGeo, this.mats.oakCanopy);
+      bush.castShadow = true;
+      bush.receiveShadow = false;
+      group.add(bush);
+      this.addMesh(group, this.sharedDodeca, this.mats.flowerRed, -0.22, 0.44, 0.14, 0.085, 0.075, 0.085, 0, 0, 0, false);
+      this.addMesh(group, this.sharedDodeca, this.mats.flowerGold, 0.24, 0.4, -0.12, 0.085, 0.075, 0.085, 0, 0, 0, false);
+      this.addMesh(group, this.sharedDodeca, this.mats.flowerLilac, 0.02, 0.38, 0.24, 0.085, 0.075, 0.085, 0, 0, 0, false);
     }
 
     return group;
@@ -1375,7 +1475,9 @@ export class ProceduralAssetFactory {
     this.sharedDodeca.dispose();
     this.gableRoofGeo.dispose();
     this.hipRoofGeo.dispose();
-    this.crossedCardGeo.dispose();
+    this.broadleafCloudGeos.forEach((g) => g.dispose());
+    this.pineCloudGeos.forEach((g) => g.dispose());
+    this.bushCloudGeo.dispose();
     this.mats.dispose();
   }
 }

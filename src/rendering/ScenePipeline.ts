@@ -55,15 +55,21 @@ export class ScenePipeline {
 
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
-  private rimLight: THREE.DirectionalLight;
   private fog: THREE.Fog;
 
-  // Lightweight planar water reflection pass (renders mirrored above-water world into 512px target)
+  // Crisp planar water reflection pass (renders mirrored above-water world into 768px target)
   private reflectTarget: THREE.WebGLRenderTarget | null = null;
   private reflectCamera: THREE.PerspectiveCamera;
   private reflectMatrix = new THREE.Matrix4();
   private reflectClipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0.05);
   private frameCounter = 0;
+
+  // Crisp Painterly Post-Process Pass: zero blur + subtle 3% cold-press paper grain + light sunlit bloom
+  private postTarget: THREE.WebGLRenderTarget | null = null;
+  private postScene: THREE.Scene | null = null;
+  private postCamera: THREE.OrthographicCamera | null = null;
+  private postMaterial: THREE.ShaderMaterial | null = null;
+  private postQuadGeo: THREE.PlaneGeometry | null = null;
 
   private textures: PainterlyTextureLibrary;
   private world: WorldState;
@@ -79,14 +85,14 @@ export class ScenePipeline {
   private propsRoot = new THREE.Group();
   private activeMeshes = new Map<string, { mesh: THREE.Object3D; gx: number; gz: number }>();
 
-  // Critically damped axonometric telephoto camera state
-  private camTarget = new THREE.Vector3(1.2, 0.5, 1.2);
-  private camTargetGoal = new THREE.Vector3(1.2, 0.5, 1.2);
-  private camYaw = Math.PI * 0.25;
-  private camYawGoal = Math.PI * 0.25;
-  private camPitch = THREE.MathUtils.degToRad(39);
-  private camDist = 38;
-  private camDistGoal = 38;
+  // Intimate close-up harbor neighborhood framing (24° telephoto FOV, zoomed 2.5x closer; scroll out to see whole island!)
+  private camTarget = new THREE.Vector3(-0.6, 0.55, 1.35);
+  private camTargetGoal = new THREE.Vector3(-0.6, 0.55, 1.35);
+  private camYaw = Math.PI * 0.24;
+  private camYawGoal = Math.PI * 0.24;
+  private camPitch = THREE.MathUtils.degToRad(34);
+  private camDist = 17.5;
+  private camDistGoal = 17.5;
 
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -145,7 +151,7 @@ export class ScenePipeline {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5)
     );
@@ -158,23 +164,24 @@ export class ScenePipeline {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#A8D5DC');
-    this.fog = new THREE.Fog('#A8D5DC', 112, 268);
+    this.scene.background = new THREE.Color('#9CD1DE');
+    // Push fog far back so the foreground island has ZERO milky haze — only subtle far-horizon mist!
+    this.fog = new THREE.Fog('#9CD1DE', 165, 360);
     this.scene.fog = this.fog;
 
-    // Subtle studio environment reflection (low intensity so matte gouache surfaces NEVER glow!)
+    // Gentle environment bounce for external GLB models (boats/villagers/deer)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.16;
+    this.scene.environmentIntensity = 0.24;
     pmrem.dispose();
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(24, w / h, 0.5, 450);
-    this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.5, 450);
+    this.camera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
+    this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
 
     if (!this.isSoftwareGl) {
-      this.reflectTarget = new THREE.WebGLRenderTarget(512, 512, {
+      this.reflectTarget = new THREE.WebGLRenderTarget(768, 768, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
@@ -182,32 +189,29 @@ export class ScenePipeline {
       });
     }
 
-    // High-key pastel storybook lighting: warm sun + strong airy sky/meadow bounce (zero pure black shadows!)
-    this.hemiLight = new THREE.HemisphereLight('#9ED8FF', '#8FA876', 0.92);
+    // Crisp sunlit afternoon lighting: warm afternoon sun (sole directional light so PCFSoftShadowMap is 100% pure!) + cool sky bounce
+    this.hemiLight = new THREE.HemisphereLight('#9FD4FA', '#6E8F64', 0.88);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight('#FFF0D4', 1.32);
-    this.keyLight.position.set(34, 46, 26);
+    this.keyLight = new THREE.DirectionalLight('#FFF3D6', 1.65);
+    this.keyLight.position.set(34, 42, 24);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
-    this.keyLight.shadow.camera.near = 5;
-    this.keyLight.shadow.camera.far = 140;
-    const d = 34;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 6;
+    this.keyLight.shadow.camera.far = 145;
+    const d = 26;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
-    this.keyLight.shadow.bias = -0.00045;
-    this.keyLight.shadow.normalBias = 0.028;
+    this.keyLight.shadow.bias = -0.00035;
+    this.keyLight.shadow.normalBias = 0.022;
     this.scene.add(this.keyLight);
-
-    this.rimLight = new THREE.DirectionalLight('#B9DCF2', 0.24);
-    this.rimLight.position.set(-28, 22, -26);
-    this.scene.add(this.rimLight);
 
     // Initialize subsystems
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createPainterlyTextures(maxAniso);
+    this.initPainterlyPostProcess(w, h);
     this.world = new WorldState();
     this.terrain = new TerrainSystem(this.textures);
     this.water = new WaterSystem();
@@ -308,16 +312,16 @@ export class ScenePipeline {
     this.audio.playFoley('splash');
     if (kind === 'ocean') {
       this.world.clearToOcean();
-      this.camDistGoal = 38;
-      this.camTargetGoal.set(0, 0.5, 0);
+      this.camDistGoal = 24;
+      this.camTargetGoal.set(0, 0.4, 0);
     } else if (kind === 'kingdom') {
       this.world.loadGrandKingdomPreset();
-      this.camDistGoal = 48;
-      this.camTargetGoal.set(-1.5, 0.9, 0.5);
+      this.camDistGoal = 25;
+      this.camTargetGoal.set(-2.2, 0.9, -0.4);
     } else {
       this.world.loadStarterIsland();
-      this.camDistGoal = 38;
-      this.camTargetGoal.set(1.2, 0.5, 1.2);
+      this.camDistGoal = 17.5;
+      this.camTargetGoal.set(-0.6, 0.55, 1.35);
     }
     this.clearAllPropMeshes();
     this.rebuildWorldVisuals(true);
@@ -326,7 +330,7 @@ export class ScenePipeline {
   }
 
   public zoomStep(delta: number): void {
-    this.camDistGoal = clamp(this.camDistGoal + delta, 12, 105);
+    this.camDistGoal = clamp(this.camDistGoal + delta, 8.5, 105);
   }
 
   public exportWorldJson(): string {
@@ -350,11 +354,115 @@ export class ScenePipeline {
     }
   }
 
+  private initPainterlyPostProcess(w: number, h: number): void {
+    if (this.isSoftwareGl) return;
+
+    const dpr = this.renderer.getPixelRatio();
+    const rw = Math.max(1, Math.floor(w * dpr));
+    const rh = Math.max(1, Math.floor(h * dpr));
+    const gl = this.renderer.getContext();
+    const hasFloatRender =
+      this.renderer.capabilities.isWebGL2 &&
+      Boolean(gl.getExtension('EXT_color_buffer_float'));
+
+    this.postTarget = new THREE.WebGLRenderTarget(rw, rh, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: hasFloatRender ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+
+    this.postScene = new THREE.Scene();
+    this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+    this.postMaterial = new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        tDiffuse: { value: this.postTarget.texture },
+        tPaper: { value: this.textures.paperGrain },
+        uTexelSize: { value: new THREE.Vector2(1 / rw, 1 / rh) },
+        uResolution: { value: new THREE.Vector2(rw, rh) },
+        uExposure: { value: 1.06 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        uniform sampler2D tPaper;
+        uniform vec2 uTexelSize;
+        uniform vec2 uResolution;
+        uniform float uExposure;
+        varying vec2 vUv;
+
+        // ACES Filmic Tone Mapping
+        vec3 acesToneMap(vec3 x) {
+          const float a = 2.51;
+          const float b = 0.03;
+          const float c = 2.43;
+          const float d = 0.59;
+          const float e = 0.14;
+          return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+        }
+
+        void main() {
+          // Razor-crisp native frame (Kuwahara blur OFF, tilt-shift blur OFF so timber beams, shingles & grass blades stay crisp!)
+          vec3 col = texture2D(tDiffuse, vUv).rgb;
+
+          // Very light sunlit warm bloom ONLY on brightest specular sparkles & cream highlights (threshold: 0.90, strength: 0.15)
+          vec2 bOff = uTexelSize * 2.5;
+          vec3 bTap = (
+            texture2D(tDiffuse, vUv + vec2(bOff.x, 0.0)).rgb +
+            texture2D(tDiffuse, vUv - vec2(bOff.x, 0.0)).rgb +
+            texture2D(tDiffuse, vUv + vec2(0.0, bOff.y)).rgb +
+            texture2D(tDiffuse, vUv - vec2(0.0, bOff.y)).rgb
+          ) * 0.25;
+          float bLum = dot(bTap, vec3(0.299, 0.587, 0.114));
+          vec3 warmBloom = bTap * smoothstep(0.90, 1.45, bLum) * vec3(1.0, 0.96, 0.88) * 0.15;
+          col += warmBloom;
+
+          // Crisp sunlit ACES filmic tone map + linear-to-sRGB
+          col = acesToneMap(col * uExposure);
+          col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+
+          // Subtle 3% cold-press watercolor paper grain unifying the illustration (ZERO vignette!)
+          vec2 paperUv = vUv * (uResolution / 256.0);
+          float paper = texture2D(tPaper, paperUv).r - 0.5;
+          col = clamp(col + vec3(paper * 0.030), 0.0, 1.0);
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    this.postQuadGeo = new THREE.PlaneGeometry(2, 2);
+    const quad = new THREE.Mesh(this.postQuadGeo, this.postMaterial);
+    this.postScene.add(quad);
+  }
+
+  private renderMainFrame(): void {
+    if (this.postTarget && this.postScene && this.postCamera) {
+      this.renderer.setRenderTarget(this.postTarget);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.postScene, this.postCamera);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
   public captureScreenshot(): string {
     const prevVis = this.cursor.group.visible;
     this.cursor.group.visible = false;
     this.renderReflectionPass();
-    this.renderer.render(this.scene, this.camera);
+    this.renderMainFrame();
     const url = this.renderer.domElement.toDataURL('image/png');
     this.cursor.group.visible = prevVis;
     return url;
@@ -529,7 +637,7 @@ export class ScenePipeline {
             : CellContent.CastleAuto;
         foley = 'castle';
       } else if (sel.tool === 'rock') {
-        content = sel.rockVariant === 'spring' ? CellContent.Spring : CellContent.Rock;
+        content = CellContent.Rock;
         foley = 'rock';
       } else if (sel.tool === 'prop') {
         content =
@@ -584,12 +692,12 @@ export class ScenePipeline {
     const nightGlow = clamp((t - 0.66) / 0.22, 0, 1);
 
     const elevDeg =
-      THREE.MathUtils.lerp(50, 17, Math.max(sunWarmth * 0.9, morning * 0.6)) * (1 - twilight * 0.45);
+      THREE.MathUtils.lerp(42, 16, Math.max(sunWarmth * 0.9, morning * 0.6)) * (1 - twilight * 0.45);
     const azimDeg = THREE.MathUtils.lerp(-25, 115, t);
     const elev = THREE.MathUtils.degToRad(elevDeg);
     const azim = THREE.MathUtils.degToRad(azimDeg);
 
-    const sunDist = 62;
+    const sunDist = 58;
     this._sunDir
       .set(Math.cos(elev) * Math.cos(azim), Math.sin(elev), Math.cos(elev) * Math.sin(azim))
       .normalize();
@@ -598,38 +706,38 @@ export class ScenePipeline {
     this.keyLight.target.position.copy(this.camTarget);
     this.keyLight.target.updateMatrixWorld();
 
-    // High-key pastel storybook palette — lifted luminous slate-blue shadows, warm sunlit ivory
-    this._keyColor.set('#FFF0D4');
-    this._skyColor.set('#9ED8FF');
-    this._groundColor.set('#8FA876');
-    this._fogColor.set('#A8D5DC');
+    // Crisp sunlit afternoon palette — warm golden sun + cool blue-green sky bounce + far horizon mist (#9CD1DE)
+    this._keyColor.set('#FFF3D6');
+    this._skyColor.set('#9FD4FA');
+    this._groundColor.set('#6E8F64');
+    this._fogColor.set('#9CD1DE');
 
-    let keyIntensity = 1.32;
-    let hemiIntensity = 0.92;
+    let keyIntensity = 1.65;
+    let hemiIntensity = 0.88;
 
     if (morning > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#FFE7D1'), morning);
-      this._skyColor.lerp(new THREE.Color('#B5E2F8'), morning);
-      this._groundColor.lerp(new THREE.Color('#97AE83'), morning);
-      this._fogColor.lerp(new THREE.Color('#B7DFE6'), morning);
-      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.22, morning);
-      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.96, morning);
+      this._keyColor.lerp(new THREE.Color('#FFEAD0'), morning);
+      this._skyColor.lerp(new THREE.Color('#B4E2FA'), morning);
+      this._groundColor.lerp(new THREE.Color('#7B9B70'), morning);
+      this._fogColor.lerp(new THREE.Color('#B0DCE5'), morning);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.52, morning);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.92, morning);
     }
     if (sunWarmth > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#F8B872'), sunWarmth);
-      this._skyColor.lerp(new THREE.Color('#DFB6A0'), sunWarmth * 0.85);
-      this._groundColor.lerp(new THREE.Color('#776A7B'), sunWarmth * 0.65);
-      this._fogColor.lerp(new THREE.Color('#EDCBA6'), sunWarmth * 0.9);
-      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.48, sunWarmth);
+      this._keyColor.lerp(new THREE.Color('#FBB96E'), sunWarmth);
+      this._skyColor.lerp(new THREE.Color('#DFB69C'), sunWarmth * 0.85);
+      this._groundColor.lerp(new THREE.Color('#6F667A'), sunWarmth * 0.65);
+      this._fogColor.lerp(new THREE.Color('#E8C4A0'), sunWarmth * 0.9);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 1.72, sunWarmth);
       hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.78, sunWarmth);
     }
     if (twilight > 0.01) {
-      this._keyColor.lerp(new THREE.Color('#9DB9E8'), twilight);
-      this._skyColor.lerp(new THREE.Color('#475E88'), twilight);
-      this._groundColor.lerp(new THREE.Color('#354663'), twilight);
-      this._fogColor.lerp(new THREE.Color('#3B4F73'), twilight);
-      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 0.72, twilight);
-      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.66, twilight);
+      this._keyColor.lerp(new THREE.Color('#98B7E8'), twilight);
+      this._skyColor.lerp(new THREE.Color('#3F5680'), twilight);
+      this._groundColor.lerp(new THREE.Color('#2E3E5A'), twilight);
+      this._fogColor.lerp(new THREE.Color('#374B70'), twilight);
+      keyIntensity = THREE.MathUtils.lerp(keyIntensity, 0.85, twilight);
+      hemiIntensity = THREE.MathUtils.lerp(hemiIntensity, 0.65, twilight);
     }
 
     this.keyLight.color.copy(this._keyColor);
@@ -639,7 +747,7 @@ export class ScenePipeline {
     this.hemiLight.intensity = hemiIntensity;
     this.fog.color.copy(this._fogColor);
     (this.scene.background as THREE.Color).copy(this._fogColor);
-    this.terrain.setMistColor(this._fogColor);
+    this.terrain.setAtmosphere(this._fogColor, this._sunDir, sunWarmth, twilight);
 
     return { sunWarmth, twilight, nightGlow };
   }
@@ -828,6 +936,14 @@ export class ScenePipeline {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (this.postTarget && this.postMaterial) {
+      const dpr = this.renderer.getPixelRatio();
+      const rw = Math.max(1, Math.floor(w * dpr));
+      const rh = Math.max(1, Math.floor(h * dpr));
+      this.postTarget.setSize(rw, rh);
+      (this.postMaterial.uniforms.uTexelSize.value as THREE.Vector2).set(1 / rw, 1 / rh);
+      (this.postMaterial.uniforms.uResolution.value as THREE.Vector2).set(rw, rh);
+    }
   };
 
   private afterDraw(cb: () => void): void {
@@ -892,7 +1008,7 @@ export class ScenePipeline {
 
     this.terrain.update(this.elapsedTime, this.hoverWorldPos);
     this.water.update(this.elapsedTime, this._fogColor, this._sunDir, sunWarmth, twilight);
-    this.factory.update(this.elapsedTime, nightGlow);
+    this.factory.update(this.elapsedTime, nightGlow, this._sunDir, sunWarmth, twilight, this._fogColor);
     this.cursor.update(dt, this.elapsedTime, this.world);
     this.springs.update(dt, this.elapsedTime);
     this.particles.update(dt, this.elapsedTime, nightGlow);
@@ -919,7 +1035,7 @@ export class ScenePipeline {
     }
     this.frameCounter++;
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderMainFrame();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -947,6 +1063,9 @@ export class ScenePipeline {
     this.terrain.dispose();
     this.water.dispose();
     this.reflectTarget?.dispose();
+    this.postTarget?.dispose();
+    this.postMaterial?.dispose();
+    this.postQuadGeo?.dispose();
     this.cursor.dispose();
     this.factory.dispose();
     this.particles.dispose();
