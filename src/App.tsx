@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { ScenePipeline } from './rendering/ScenePipeline';
 import { BottomDock } from './ui/BottomDock';
-import { TimePreset, ToolId, ToolSelection } from './core/types';
+import {
+  InteractionMode,
+  LookDragAction,
+  TimePreset,
+  ToolId,
+  ToolSelection,
+} from './core/types';
 
 const INITIAL_SELECTION: ToolSelection = {
   tool: 'terrain',
@@ -29,6 +35,8 @@ export default function App() {
   const pipelineRef = useRef<ScenePipeline | null>(null);
 
   const [selection, setSelection] = useState<ToolSelection>(INITIAL_SELECTION);
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('paint');
+  const [lookDragAction, setLookDragAction] = useState<LookDragAction>('orbit');
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState(0.46);
@@ -67,10 +75,42 @@ export default function App() {
     };
   }, []);
 
+  const handleSetInteractionMode = useCallback((mode: InteractionMode) => {
+    setInteractionMode(mode);
+    pipelineRef.current?.setInteractionMode(mode);
+  }, []);
+
+  const handleSetLookDragAction = useCallback((action: LookDragAction) => {
+    setLookDragAction(action);
+    pipelineRef.current?.setLookDragAction(action);
+  }, []);
+
   const handleSelectTool = useCallback((next: ToolSelection) => {
     setSelection(next);
+    setInteractionMode('paint');
+    pipelineRef.current?.setInteractionMode('paint');
     pipelineRef.current?.setToolSelection(next);
   }, []);
+
+  const handleOrbitStep = useCallback((deltaYawRad: number, deltaPitchRad = 0) => {
+    pipelineRef.current?.orbitStep(deltaYawRad, deltaPitchRad);
+  }, []);
+
+  const handleZoomStep = useCallback((delta: number) => {
+    pipelineRef.current?.zoomStep(delta);
+  }, []);
+
+  const handleCameraContinuous = useCallback(
+    (input: { orbitYaw?: number; orbitPitch?: number; zoom?: number }) => {
+      pipelineRef.current?.setCameraContinuousInput(input);
+    },
+    []
+  );
+
+  const handleResetCamera = useCallback(() => {
+    pipelineRef.current?.resetCameraView();
+    showToast('View centered');
+  }, [showToast]);
 
   const handleUndo = useCallback(() => {
     pipelineRef.current?.undo();
@@ -105,7 +145,7 @@ export default function App() {
     if (!url) return;
     const link = document.createElement('a');
     link.href = url;
-    link.download = `brushland-kingdom-${Date.now()}.png`;
+    link.download = `vinos-craftland-${Date.now()}.png`;
     link.click();
     showToast('Saved kingdom screenshot');
   }, [showToast]);
@@ -127,7 +167,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `brushland-save-${Date.now()}.json`;
+    link.download = `vinos-craftland-save-${Date.now()}.json`;
     link.click();
     URL.revokeObjectURL(url);
     showToast('Kingdom saved to file');
@@ -141,7 +181,7 @@ export default function App() {
     [showToast]
   );
 
-  // Global keyboard shortcuts (1-8 tools, Ctrl/Cmd+Z undo, Ctrl/Cmd+Y redo, H photo mode, T time cycle)
+  // Global keyboard shortcuts (1-8 tools, V/Space look mode, 0 reset view, Ctrl/Cmd+Z undo, H photo mode, T time cycle)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -164,6 +204,8 @@ export default function App() {
 
       if (HOTKEY_TO_TOOL[key]) {
         const tool = HOTKEY_TO_TOOL[key];
+        setInteractionMode('paint');
+        pipelineRef.current?.setInteractionMode('paint');
         setSelection((prev) => {
           const next = { ...prev, tool };
           pipelineRef.current?.setToolSelection(next);
@@ -172,14 +214,23 @@ export default function App() {
         return;
       }
 
-      if (key === 'h') {
+      if (key === 'v' || e.code === 'Space') {
+        e.preventDefault();
+        setInteractionMode((prev) => {
+          const next: InteractionMode = prev === 'look' ? 'paint' : 'look';
+          pipelineRef.current?.setInteractionMode(next);
+          return next;
+        });
+      } else if (key === '0') {
+        pipelineRef.current?.resetCameraView();
+      } else if (key === 'h') {
         setZenMode((prev) => !prev);
       } else if (key === 't') {
         pipelineRef.current?.cycleTimePreset();
       } else if (key === '=' || key === '+') {
-        pipelineRef.current?.zoomStep(-7);
+        pipelineRef.current?.zoomStep(-5.5);
       } else if (key === '-') {
-        pipelineRef.current?.zoomStep(7);
+        pipelineRef.current?.zoomStep(5.5);
       }
     };
 
@@ -188,13 +239,18 @@ export default function App() {
   }, []);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#3B8EA8]">
+    <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#3B8EA8]">
       {/* Dedicated isolated WebGL canvas container */}
-      <div ref={canvasMountRef} className="h-full w-full cursor-crosshair" />
+      <div
+        ref={canvasMountRef}
+        className={`h-full w-full ${
+          interactionMode === 'look' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+        }`}
+      />
 
       {/* Minimal non-blocking feedback toast */}
       {toast && (
-        <div className="pointer-events-none fixed top-5 left-1/2 z-30 -translate-x-1/2 rounded-full border-2 border-white bg-[#FAF6EC] px-4 py-1.5 text-xs font-semibold text-[#283C4A] shadow-md">
+        <div className="pointer-events-none fixed top-5 left-1/2 z-30 -translate-x-1/2 rounded-full border-2 border-white bg-[#FAF6EC] px-4 py-1.5 text-xs font-semibold text-[#283C4A] shadow-md whitespace-nowrap">
           {toast}
         </div>
       )}
@@ -202,6 +258,14 @@ export default function App() {
       {/* Unobtrusive floating bottom dock */}
       <BottomDock
         selection={selection}
+        interactionMode={interactionMode}
+        lookDragAction={lookDragAction}
+        onSetInteractionMode={handleSetInteractionMode}
+        onSetLookDragAction={handleSetLookDragAction}
+        onOrbitStep={handleOrbitStep}
+        onZoomStep={handleZoomStep}
+        onCameraContinuous={handleCameraContinuous}
+        onResetCamera={handleResetCamera}
         onSelectTool={handleSelectTool}
         canUndo={canUndo}
         canRedo={canRedo}

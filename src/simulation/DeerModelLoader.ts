@@ -80,9 +80,10 @@ export class DeerModelLibrary {
     if (this.loadPromise) return this.loadPromise;
 
     this.loadPromise = new Promise<boolean>((resolve) => {
+      const base = import.meta.env.BASE_URL;
       const loader = new GLTFLoader();
-      loader.setPath('/models/deer/');
-      loader.setResourcePath('/models/deer/');
+      loader.setPath(`${base}models/deer/`);
+      loader.setResourcePath(`${base}models/deer/`);
       loader.load(
         'scene.gltf',
         (gltf) => {

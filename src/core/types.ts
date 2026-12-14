@@ -16,6 +16,8 @@ export type RockVariant = 'boulder' | 'spring';
 export type PropVariant = 'gazebo' | 'fountain' | 'flowers';
 
 export type TimePreset = 'morning' | 'midday' | 'sunset' | 'twilight';
+export type InteractionMode = 'paint' | 'look';
+export type LookDragAction = 'orbit' | 'pan';
 
 export interface ToolSelection {
   tool: ToolId;

@@ -4,6 +4,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { WorldState, HALF_WORLD } from '../core/WorldState';
 import {
   CellContent,
+  InteractionMode,
+  LookDragAction,
   SerializedWorld,
   TimePreset,
   ToolSelection,
@@ -85,14 +87,22 @@ export class ScenePipeline {
   private propsRoot = new THREE.Group();
   private activeMeshes = new Map<string, { mesh: THREE.Object3D; gx: number; gz: number }>();
 
-  // Intimate close-up harbor neighborhood framing (24° telephoto FOV, zoomed 2.5x closer; scroll out to see whole island!)
+  // Intimate close-up harbor neighborhood framing (24° telephoto FOV, zoomed 2.5x closer; scroll/pinch out to see whole island!)
   private camTarget = new THREE.Vector3(-0.6, 0.55, 1.35);
   private camTargetGoal = new THREE.Vector3(-0.6, 0.55, 1.35);
   private camYaw = Math.PI * 0.24;
   private camYawGoal = Math.PI * 0.24;
   private camPitch = THREE.MathUtils.degToRad(34);
+  private camPitchGoal = THREE.MathUtils.degToRad(34);
   private camDist = 17.5;
   private camDistGoal = 17.5;
+  private isTouchDevice = false;
+
+  private interactionMode: InteractionMode = 'paint';
+  private lookDragAction: LookDragAction = 'orbit';
+  private continuousOrbitYaw = 0;
+  private continuousOrbitPitch = 0;
+  private continuousZoom = 0;
 
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -102,6 +112,20 @@ export class ScenePipeline {
   private isPainting = false;
   private isPanning = false;
   private isOrbiting = false;
+  private activePointers = new Map<number, { x: number; y: number; pointerType: string }>();
+  private isPinching = false;
+  private lastPinchDist = 0;
+  private lastPinchCenterX = 0;
+  private lastPinchCenterY = 0;
+  private lastPinchAngle = 0;
+  private pendingTouchPaint: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    timerId: number;
+  } | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private lastPaintedCellKey = '';
@@ -159,8 +183,14 @@ export class ScenePipeline {
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
     );
+    this.isTouchDevice =
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
+
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.style.display = 'block';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -177,11 +207,17 @@ export class ScenePipeline {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    // Slightly pull back initial distance on narrow portrait phones so the harbor village frames comfortably
+    if (w < h) {
+      this.camDist = 24.5;
+      this.camDistGoal = 24.5;
+    }
     this.camera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
     this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
 
     if (!this.isSoftwareGl) {
-      this.reflectTarget = new THREE.WebGLRenderTarget(768, 768, {
+      const reflRes = this.isTouchDevice ? 512 : 768;
+      this.reflectTarget = new THREE.WebGLRenderTarget(reflRes, reflRes, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
@@ -196,7 +232,8 @@ export class ScenePipeline {
     this.keyLight = new THREE.DirectionalLight('#FFF3D6', 1.65);
     this.keyLight.position.set(34, 42, 24);
     this.keyLight.castShadow = !this.isSoftwareGl;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
+    const shadowRes = this.isTouchDevice ? 1024 : 2048;
+    this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.keyLight.shadow.camera.near = 6;
     this.keyLight.shadow.camera.far = 145;
     const d = 26;
@@ -330,7 +367,47 @@ export class ScenePipeline {
   }
 
   public zoomStep(delta: number): void {
-    this.camDistGoal = clamp(this.camDistGoal + delta, 8.5, 105);
+    this.camDistGoal = clamp(this.camDistGoal + delta, 8.5, 95);
+  }
+
+  public setInteractionMode(mode: InteractionMode): void {
+    this.interactionMode = mode;
+    this.cancelPendingTouchPaint();
+    if (mode === 'look') {
+      if (this.isPainting) {
+        this.finishPaintStroke();
+      }
+      this.cursor.setState(false, 0, 0, false, false);
+      this.hoverWorldPos = null;
+    }
+  }
+
+  public setLookDragAction(action: LookDragAction): void {
+    this.lookDragAction = action;
+  }
+
+  public orbitStep(deltaYawRad: number, deltaPitchRad = 0): void {
+    this.camYawGoal += deltaYawRad;
+    this.camPitchGoal = clamp(
+      this.camPitchGoal + deltaPitchRad,
+      THREE.MathUtils.degToRad(14),
+      THREE.MathUtils.degToRad(68)
+    );
+  }
+
+  public setCameraContinuousInput(input: { orbitYaw?: number; orbitPitch?: number; zoom?: number }): void {
+    if (input.orbitYaw !== undefined) this.continuousOrbitYaw = input.orbitYaw;
+    if (input.orbitPitch !== undefined) this.continuousOrbitPitch = input.orbitPitch;
+    if (input.zoom !== undefined) this.continuousZoom = input.zoom;
+  }
+
+  public resetCameraView(): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camTargetGoal.set(-0.6, 0.55, 1.35);
+    this.camYawGoal = Math.PI * 0.24;
+    this.camPitchGoal = THREE.MathUtils.degToRad(34);
+    this.camDistGoal = w < h ? 24.5 : 17.5;
   }
 
   public exportWorldJson(): string {
@@ -769,6 +846,8 @@ export class ScenePipeline {
     dom.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('blur', this.onWindowBlur);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
     dom.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('resize', this.onResize);
@@ -785,23 +864,31 @@ export class ScenePipeline {
     e.preventDefault();
   };
 
-  private onPointerDown = (e: PointerEvent): void => {
-    this.audio.unlock();
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
-
-    if (e.button === 2 || (e.button === 0 && e.shiftKey)) {
-      this.isPanning = true;
-      return;
+  private onWindowBlur = (): void => {
+    this.activePointers.clear();
+    this.isPinching = false;
+    this.isPanning = false;
+    this.isOrbiting = false;
+    this.continuousOrbitYaw = 0;
+    this.continuousOrbitPitch = 0;
+    this.continuousZoom = 0;
+    this.keysHeld.clear();
+    this.cancelPendingTouchPaint();
+    if (this.isPainting) {
+      this.finishPaintStroke();
     }
-    if (e.button === 1 || (e.button === 0 && e.altKey)) {
-      this.isOrbiting = true;
-      return;
-    }
-    if (e.button !== 0) return;
+  };
 
-    const hit = this.raycastWorld(e.clientX, e.clientY);
-    if (!hit) return;
+  private cancelPendingTouchPaint(): void {
+    if (this.pendingTouchPaint) {
+      window.clearTimeout(this.pendingTouchPaint.timerId);
+      this.pendingTouchPaint = null;
+    }
+  }
+
+  private beginPaintAtScreen(clientX: number, clientY: number): boolean {
+    const hit = this.raycastWorld(clientX, clientY);
+    if (!hit) return false;
 
     this.isPainting = true;
     this.world.beginStroke();
@@ -812,16 +899,190 @@ export class ScenePipeline {
     const wp = this.world.cellToWorld(gx, gz);
     this.hoverWorldPos = new THREE.Vector3(wp.x, hit.y, wp.z);
     this.cursor.setState(true, wp.x, wp.z, true, this.toolSelection.tool === 'eraser');
+    return true;
+  }
+
+  private finishPaintStroke(): void {
+    if (!this.isPainting) return;
+    this.isPainting = false;
+
+    // If a bridge stroke ended out in open water, automatically form a charming small grassy landing island!
+    if (
+      this.toolSelection.tool === 'road' &&
+      this.lastPaintedGx >= 0 &&
+      this.lastPaintedGz >= 0
+    ) {
+      const formedIslet = this.world.formSmallIslandsAtOpenBridgeEnds(
+        this.lastPaintedGx,
+        this.lastPaintedGz
+      );
+      if (formedIslet) {
+        const wp = this.world.cellToWorld(this.lastPaintedGx, this.lastPaintedGz);
+        this.water.emitSplashRipple(wp.x, wp.z);
+        this.particles.emitPlacementBurst(wp.x, 0.25, wp.z, true);
+        this.audio.playFoley('splash');
+        this.rebuildWorldVisuals(true, this.lastPaintedGx, this.lastPaintedGz);
+      }
+    }
+
+    this.lastPaintedCellKey = '';
+    if (this.world.commitStroke()) {
+      this.world.saveToLocalStorage(this.timeOfDayGoal);
+      this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
+    }
+    if (this.hoverWorldPos && this.interactionMode === 'paint' && !this.isTouchDevice) {
+      this.cursor.setState(
+        true,
+        this.hoverWorldPos.x,
+        this.hoverWorldPos.z,
+        false,
+        this.toolSelection.tool === 'eraser'
+      );
+    } else {
+      this.cursor.setState(false, 0, 0, false, false);
+    }
+  }
+
+  private initPinchFromActivePointers(): void {
+    const pts = Array.from(this.activePointers.values());
+    if (pts.length < 2) return;
+    const p0 = pts[0];
+    const p1 = pts[1];
+    this.isPinching = true;
+    this.lastPinchDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    this.lastPinchCenterX = (p0.x + p1.x) * 0.5;
+    this.lastPinchCenterY = (p0.y + p1.y) * 0.5;
+    this.lastPinchAngle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.audio.unlock();
+    this.activePointers.set(e.pointerId, {
+      x: e.clientX,
+      y: e.clientY,
+      pointerType: e.pointerType,
+    });
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    // Multi-touch (2+ fingers) ALWAYS transitions seamlessly to Pinch-Zoom + Two-Finger Pan + Twist Rotate
+    if (this.activePointers.size >= 2) {
+      this.cancelPendingTouchPaint();
+      if (this.isPainting) {
+        this.finishPaintStroke();
+      }
+      this.isPanning = false;
+      this.isOrbiting = false;
+      this.cursor.setState(false, 0, 0, false, false);
+      this.initPinchFromActivePointers();
+      return;
+    }
+
+    // Look Around mode: 1-finger drag / left-drag orbits (yaw + pitch) or pans cleanly without painting
+    if (this.interactionMode === 'look') {
+      this.cursor.setState(false, 0, 0, false, false);
+      if (e.button === 2 || e.button === 1 || e.shiftKey || this.lookDragAction === 'pan') {
+        this.isPanning = true;
+      } else if (e.button === 0 || e.pointerType !== 'mouse') {
+        this.isOrbiting = true;
+      }
+      return;
+    }
+
+    // Paint mode — Mouse navigation shortcuts:
+    // Right-drag = Orbit (yaw + pitch), Middle-drag or Shift+drag = Pan, Alt+Left-drag = Orbit
+    if (e.pointerType === 'mouse') {
+      if (e.button === 1 || (e.shiftKey && (e.button === 0 || e.button === 2))) {
+        this.isPanning = true;
+        return;
+      }
+      if (e.button === 2 || (e.button === 0 && e.altKey)) {
+        this.isOrbiting = true;
+        return;
+      }
+      if (e.button !== 0) return;
+
+      this.beginPaintAtScreen(e.clientX, e.clientY);
+      return;
+    }
+
+    // Paint mode — Touch (1 finger): brief 65ms gesture guard so pinch-zoom never drops accidental blobs
+    this.cancelPendingTouchPaint();
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const timerId = window.setTimeout(() => {
+      if (this.pendingTouchPaint && this.pendingTouchPaint.pointerId === pointerId && this.activePointers.size === 1) {
+        const pt = this.pendingTouchPaint;
+        this.pendingTouchPaint = null;
+        this.beginPaintAtScreen(pt.clientX, pt.clientY);
+      }
+    }, 65);
+    this.pendingTouchPaint = {
+      pointerId,
+      startX,
+      startY,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      timerId,
+    };
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    const tracked = this.activePointers.get(e.pointerId);
+    if (tracked) {
+      tracked.x = e.clientX;
+      tracked.y = e.clientY;
+    }
+
+    // Multi-touch 2-finger pinch zoom + pan + subtle twist rotate
+    if (this.isPinching && this.activePointers.size >= 2) {
+      const pts = Array.from(this.activePointers.values());
+      const p0 = pts[0];
+      const p1 = pts[1];
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      const cx = (p0.x + p1.x) * 0.5;
+      const cy = (p0.y + p1.y) * 0.5;
+      const angle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+
+      // Smooth pinch zoom
+      if (this.lastPinchDist > 12 && dist > 12) {
+        const ratio = this.lastPinchDist / dist;
+        this.camDistGoal = clamp(this.camDistGoal * Math.pow(ratio, 1.05), 8.5, 95);
+      }
+
+      // Two-finger pan
+      const panDx = cx - this.lastPinchCenterX;
+      const panDy = cy - this.lastPinchCenterY;
+      const panScale = this.camDist * 0.0017;
+      this._forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+      this._right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+      this.camTargetGoal.addScaledVector(this._right, -panDx * panScale);
+      this.camTargetGoal.addScaledVector(this._forward, panDy * panScale * 1.45);
+      this.clampCameraTarget();
+
+      // Two-finger twist rotate (wrap shortest angle across ±PI)
+      let dAngle = angle - this.lastPinchAngle;
+      if (dAngle > Math.PI) dAngle -= Math.PI * 2;
+      if (dAngle < -Math.PI) dAngle += Math.PI * 2;
+      if (Math.abs(dAngle) < 0.35) {
+        this.camYawGoal -= dAngle * 0.9;
+      }
+
+      this.lastPinchDist = dist;
+      this.lastPinchCenterX = cx;
+      this.lastPinchCenterY = cy;
+      this.lastPinchAngle = angle;
+      return;
+    }
+
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
 
     if (this.isPanning) {
-      const panScale = this.camDist * 0.0014;
+      const panScale = this.camDist * (e.pointerType === 'touch' ? 0.0020 : 0.00145);
       this._forward.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
       this._right.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
       this.camTargetGoal.addScaledVector(this._right, -dx * panScale);
@@ -831,7 +1092,40 @@ export class ScenePipeline {
     }
 
     if (this.isOrbiting) {
-      this.camYawGoal -= dx * 0.0065;
+      const rotSpeed = e.pointerType === 'touch' ? 0.0082 : 0.0068;
+      const tiltSpeed = e.pointerType === 'touch' ? 0.0062 : 0.0052;
+      this.camYawGoal -= dx * rotSpeed;
+      this.camPitchGoal = clamp(
+        this.camPitchGoal + dy * tiltSpeed,
+        THREE.MathUtils.degToRad(14),
+        THREE.MathUtils.degToRad(68)
+      );
+      return;
+    }
+
+    // In Look Around mode, never hover-raycast or paint
+    if (this.interactionMode === 'look') {
+      return;
+    }
+
+    // If a single touch moved deliberately beyond 9px before the 65ms timer, begin painting immediately
+    if (this.pendingTouchPaint && this.pendingTouchPaint.pointerId === e.pointerId) {
+      this.pendingTouchPaint.clientX = e.clientX;
+      this.pendingTouchPaint.clientY = e.clientY;
+      const moved = Math.hypot(
+        e.clientX - this.pendingTouchPaint.startX,
+        e.clientY - this.pendingTouchPaint.startY
+      );
+      if (moved > 9 && this.activePointers.size === 1) {
+        const pt = this.pendingTouchPaint;
+        this.cancelPendingTouchPaint();
+        this.beginPaintAtScreen(pt.clientX, pt.clientY);
+      }
+      return;
+    }
+
+    // Avoid idle hover cursor raycasting for touch devices when not actively painting
+    if (e.pointerType === 'touch' && !this.isPainting) {
       return;
     }
 
@@ -866,52 +1160,48 @@ export class ScenePipeline {
     }
   };
 
-  private onPointerUp = (): void => {
-    if (this.isPainting) {
-      this.isPainting = false;
+  private onPointerUp = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
 
-      // If a bridge stroke ended out in open water, automatically form a charming small grassy landing island!
-      if (
-        this.toolSelection.tool === 'road' &&
-        this.lastPaintedGx >= 0 &&
-        this.lastPaintedGz >= 0
-      ) {
-        const formedIslet = this.world.formSmallIslandsAtOpenBridgeEnds(
-          this.lastPaintedGx,
-          this.lastPaintedGz
-        );
-        if (formedIslet) {
-          const wp = this.world.cellToWorld(this.lastPaintedGx, this.lastPaintedGz);
-          this.water.emitSplashRipple(wp.x, wp.z);
-          this.particles.emitPlacementBurst(wp.x, 0.25, wp.z, true);
-          this.audio.playFoley('splash');
-          this.rebuildWorldVisuals(true, this.lastPaintedGx, this.lastPaintedGz);
+    // Quick single-finger tap in Paint mode (<65ms) paints that cell cleanly
+    if (this.pendingTouchPaint && this.pendingTouchPaint.pointerId === e.pointerId) {
+      const pt = this.pendingTouchPaint;
+      this.cancelPendingTouchPaint();
+      if (e.type === 'pointerup' && !this.isPinching && this.interactionMode === 'paint') {
+        if (this.beginPaintAtScreen(pt.clientX, pt.clientY)) {
+          this.finishPaintStroke();
         }
       }
+    }
 
-      this.lastPaintedCellKey = '';
-      if (this.world.commitStroke()) {
-        this.world.saveToLocalStorage(this.timeOfDayGoal);
-        this.callbacks.onHistoryChange(this.world.canUndo(), this.world.canRedo());
-      }
-      if (this.hoverWorldPos) {
-        this.cursor.setState(
-          true,
-          this.hoverWorldPos.x,
-          this.hoverWorldPos.z,
-          false,
-          this.toolSelection.tool === 'eraser'
-        );
+    if (this.isPinching && this.activePointers.size < 2) {
+      this.isPinching = false;
+      // Keep lastPointer synced with any remaining finger so there is zero jump
+      if (this.activePointers.size === 1) {
+        const rem = this.activePointers.values().next().value;
+        if (rem) {
+          this.lastPointerX = rem.x;
+          this.lastPointerY = rem.y;
+          if (this.interactionMode === 'look') {
+            this.isOrbiting = this.lookDragAction === 'orbit';
+            this.isPanning = this.lookDragAction === 'pan';
+          }
+        }
       }
     }
-    this.isPanning = false;
-    this.isOrbiting = false;
+
+    if (this.activePointers.size === 0) {
+      this.finishPaintStroke();
+      this.isPanning = false;
+      this.isOrbiting = false;
+    }
   };
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const factor = Math.exp(e.deltaY * 0.0012);
-    this.camDistGoal = clamp(this.camDistGoal * factor, 11, 105);
+    const speed = e.ctrlKey ? 0.0055 : 0.0012;
+    const factor = Math.exp(e.deltaY * speed);
+    this.camDistGoal = clamp(this.camDistGoal * factor, 8.5, 95);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -989,10 +1279,38 @@ export class ScenePipeline {
       this.camTargetGoal.addScaledVector(this._right, -panSpd);
     }
     if (this.keysHeld.has('q')) {
-      this.camYawGoal += dt * 1.45;
+      this.camYawGoal += dt * 1.55;
     }
     if (this.keysHeld.has('e')) {
-      this.camYawGoal -= dt * 1.45;
+      this.camYawGoal -= dt * 1.55;
+    }
+    if (this.keysHeld.has('r')) {
+      this.camPitchGoal = clamp(
+        this.camPitchGoal + dt * 0.95,
+        THREE.MathUtils.degToRad(14),
+        THREE.MathUtils.degToRad(68)
+      );
+    }
+    if (this.keysHeld.has('f')) {
+      this.camPitchGoal = clamp(
+        this.camPitchGoal - dt * 0.95,
+        THREE.MathUtils.degToRad(14),
+        THREE.MathUtils.degToRad(68)
+      );
+    }
+    if (this.continuousOrbitYaw !== 0) {
+      this.camYawGoal += this.continuousOrbitYaw * dt * 1.65;
+    }
+    if (this.continuousOrbitPitch !== 0) {
+      this.camPitchGoal = clamp(
+        this.camPitchGoal + this.continuousOrbitPitch * dt * 1.0,
+        THREE.MathUtils.degToRad(14),
+        THREE.MathUtils.degToRad(68)
+      );
+    }
+    if (this.continuousZoom !== 0) {
+      const zFactor = Math.exp(this.continuousZoom * dt * 1.15);
+      this.camDistGoal = clamp(this.camDistGoal * zFactor, 8.5, 95);
     }
     this.clampCameraTarget();
 
@@ -1000,6 +1318,7 @@ export class ScenePipeline {
     this.camTarget.x = THREE.MathUtils.damp(this.camTarget.x, this.camTargetGoal.x, camLambda, dt);
     this.camTarget.z = THREE.MathUtils.damp(this.camTarget.z, this.camTargetGoal.z, camLambda, dt);
     this.camYaw = THREE.MathUtils.damp(this.camYaw, this.camYawGoal, camLambda, dt);
+    this.camPitch = THREE.MathUtils.damp(this.camPitch, this.camPitchGoal, camLambda, dt);
     this.camDist = THREE.MathUtils.damp(this.camDist, this.camDistGoal, camLambda, dt);
     this.timeOfDay = THREE.MathUtils.damp(this.timeOfDay, this.timeOfDayGoal, 5.5, dt);
 
@@ -1029,8 +1348,9 @@ export class ScenePipeline {
       }
     }
 
-    // Update planar water mirror reflection every 2nd frame for crisp reflections at 60 FPS
-    if (this.frameCounter % 2 === 0) {
+    // Update planar water mirror reflection every 2nd frame (3rd on touch devices) for crisp reflections at 60 FPS
+    const reflStep = this.isTouchDevice ? 3 : 2;
+    if (this.frameCounter % reflStep === 0) {
       this.renderReflectionPass();
     }
     this.frameCounter++;
@@ -1048,11 +1368,14 @@ export class ScenePipeline {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.cancelPendingTouchPaint();
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     dom.removeEventListener('wheel', this.onWheel);
     dom.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('resize', this.onResize);

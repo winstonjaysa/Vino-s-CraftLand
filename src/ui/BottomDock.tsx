@@ -11,10 +11,19 @@ import {
   Eye,
   EyeOff,
   Compass,
+  RotateCcw,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
+  Hand,
+  LocateFixed,
+  Orbit,
 } from 'lucide-react';
 import {
   CastleVariant,
   FloraVariant,
+  InteractionMode,
+  LookDragAction,
   PropVariant,
   RockVariant,
   TerrainVariant,
@@ -38,6 +47,14 @@ import {
 
 interface BottomDockProps {
   selection: ToolSelection;
+  interactionMode: InteractionMode;
+  lookDragAction: LookDragAction;
+  onSetInteractionMode: (mode: InteractionMode) => void;
+  onSetLookDragAction: (action: LookDragAction) => void;
+  onOrbitStep: (deltaYawRad: number, deltaPitchRad?: number) => void;
+  onZoomStep: (delta: number) => void;
+  onCameraContinuous: (input: { orbitYaw?: number; orbitPitch?: number; zoom?: number }) => void;
+  onResetCamera: () => void;
   onSelectTool: (next: ToolSelection) => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -104,6 +121,14 @@ const TOOL_BUTTONS: { id: ToolId; hotkey: string; title: string; icon: React.Rea
 
 export const BottomDock: React.FC<BottomDockProps> = ({
   selection,
+  interactionMode,
+  lookDragAction,
+  onSetInteractionMode,
+  onSetLookDragAction,
+  onOrbitStep,
+  onZoomStep,
+  onCameraContinuous,
+  onResetCamera,
   onSelectTool,
   canUndo,
   canRedo,
@@ -127,7 +152,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const activeSubOptions = SUB_OPTIONS[selection.tool];
+  const isLookMode = interactionMode === 'look';
+  const activeSubOptions = !isLookMode ? SUB_OPTIONS[selection.tool] : undefined;
 
   const getActiveSubValue = (): string => {
     switch (selection.tool) {
@@ -172,15 +198,52 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     e.target.value = '';
   };
 
+  const holdStateRef = useRef<{ held: boolean; timer: number }>({ held: false, timer: 0 });
+
+  const stopCameraHold = () => {
+    window.clearTimeout(holdStateRef.current.timer);
+    holdStateRef.current.timer = 0;
+    if (holdStateRef.current.held) {
+      holdStateRef.current.held = false;
+      onCameraContinuous({ orbitYaw: 0, orbitPitch: 0, zoom: 0 });
+    }
+  };
+
+  const bindHold = (onStart: () => void, onTap: () => void) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      e.stopPropagation();
+      stopCameraHold();
+      holdStateRef.current.held = false;
+      holdStateRef.current.timer = window.setTimeout(() => {
+        holdStateRef.current.held = true;
+        onStart();
+      }, 140);
+    },
+    onPointerUp: (e: React.PointerEvent) => {
+      e.stopPropagation();
+      const wasHeld = holdStateRef.current.held;
+      stopCameraHold();
+      if (!wasHeld) {
+        onTap();
+      }
+    },
+    onPointerLeave: () => {
+      stopCameraHold();
+    },
+    onPointerCancel: () => {
+      stopCameraHold();
+    },
+  });
+
   // Zen / Photo mode: minimal unobtrusive restore button tucked neatly at bottom-right
   if (zenMode) {
     return (
-      <div className="pointer-events-none fixed inset-0 z-20 flex items-end justify-end p-5">
+      <div className="pointer-events-none fixed inset-0 z-20 flex items-end justify-end p-4 pb-safe">
         <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
             onClick={onScreenshot}
-            title="Save 4K Screenshot"
+            title="Save Screenshot"
             className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] border-white bg-[#FAF6EC] text-[#2B3E4C] shadow-lg transition-transform hover:scale-105 cursor-pointer"
           >
             <Camera className="h-5 w-5" />
@@ -189,7 +252,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             type="button"
             onClick={onToggleZenMode}
             title="Show Toolbar (H)"
-            className="flex h-11 items-center gap-2 rounded-full border-[3px] border-white bg-[#FAF6EC] px-4 text-sm font-semibold text-[#2B3E4C] shadow-lg transition-transform hover:scale-105 cursor-pointer"
+            className="flex h-11 items-center gap-2 rounded-full border-[3px] border-white bg-[#FAF6EC] px-4 text-sm font-semibold text-[#2B3E4C] shadow-lg transition-transform hover:scale-105 cursor-pointer whitespace-nowrap"
           >
             <Eye className="h-4 w-4" />
             <span>Show Dock</span>
@@ -201,31 +264,45 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between">
-      {/* Quiet top-left wordmark — zero pills, zero boxes, zero telemetry */}
-      <div className="flex items-start justify-between px-6 pt-5">
+      {/* Quiet top bar — clean wordmark left, contextual desktop hints right */}
+      <div className="flex items-center justify-between px-4 sm:px-6 pt-safe">
         <div className="pointer-events-none select-none">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-white label-shadow">
-            Brushland
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-white label-shadow whitespace-nowrap">
+            Vino&apos;s CraftLand
           </h1>
         </div>
-        <div className="pointer-events-none hidden sm:flex items-center gap-2 text-xs font-medium text-white/90 label-shadow">
-          <span>Drag to paint</span>
-          <span aria-hidden="true">·</span>
-          <span>Right-drag to pan</span>
-          <span aria-hidden="true">·</span>
-          <span>Q/E to orbit</span>
-          <span aria-hidden="true">·</span>
-          <span>Scroll to zoom</span>
+        <div className="pointer-events-none hidden md:flex items-center gap-2 text-xs font-medium text-white/95 label-shadow whitespace-nowrap">
+          {isLookMode ? (
+            <>
+              <span>Drag to rotate &amp; tilt</span>
+              <span aria-hidden="true">·</span>
+              <span>Right-drag to pan</span>
+              <span aria-hidden="true">·</span>
+              <span>Scroll to zoom</span>
+              <span aria-hidden="true">·</span>
+              <span>Space to paint</span>
+            </>
+          ) : (
+            <>
+              <span>Drag to paint</span>
+              <span aria-hidden="true">·</span>
+              <span>Right-drag to rotate</span>
+              <span aria-hidden="true">·</span>
+              <span>Shift-drag to pan</span>
+              <span aria-hidden="true">·</span>
+              <span>Scroll to zoom</span>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Bottom centered low-profile floating medallion dock (leaves 92%+ viewport open) */}
-      <div className="relative flex flex-col items-center pb-3 px-2.5">
+      {/* Bottom centered low-profile floating dock (100% thumb-zone, mobile & desktop friendly) */}
+      <div className="relative flex flex-col items-center pb-safe px-2 sm:px-3">
         {/* Pop-up Sun / Time-of-Day Scrubber Panel */}
         {sunOpen && (
-          <div className="pointer-events-auto mb-2.5 w-[276px] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
+          <div className="pointer-events-auto mb-2.5 w-[min(284px,92vw)] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold tracking-wide text-[#425A6B]">Sun & Atmosphere</span>
+              <span className="text-xs font-bold tracking-wide text-[#425A6B]">Sun &amp; Atmosphere</span>
               <span className="text-xs font-semibold capitalize text-[#8A6938]">{timePreset}</span>
             </div>
             <input
@@ -236,7 +313,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               value={timeOfDay}
               onChange={(e) => onScrubTime(parseFloat(e.target.value))}
               aria-label="Time of day"
-              className="mb-2.5 h-2 w-full cursor-pointer appearance-none rounded-full bg-gradient-to-r from-[#A8DCEF] via-[#FFD878] via-65% to-[#2F4674]"
+              className="mb-2.5 h-2.5 w-full cursor-pointer appearance-none rounded-full bg-gradient-to-r from-[#A8DCEF] via-[#FFD878] via-65% to-[#2F4674]"
             />
             <div className="grid grid-cols-4 gap-1.5">
               {(['morning', 'midday', 'sunset', 'twilight'] as TimePreset[]).map((p) => (
@@ -244,7 +321,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   key={p}
                   type="button"
                   onClick={() => onSelectTimePreset(p)}
-                  className={`rounded-lg py-1 text-xs font-semibold capitalize transition-colors cursor-pointer ${
+                  className={`min-h-[36px] rounded-lg py-1 text-xs font-semibold capitalize transition-colors cursor-pointer ${
                     timePreset === p
                       ? 'bg-[#2C4859] text-white'
                       : 'bg-[#EDE7D9] text-[#3B505F] hover:bg-[#E2DAC7]'
@@ -257,18 +334,46 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </div>
         )}
 
-        {/* Pop-up Minimal Settings & Presets Menu */}
+        {/* Pop-up Studio Settings & Presets Menu */}
         {menuOpen && (
-          <div className="pointer-events-auto mb-2.5 w-[282px] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3.5 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className="font-display text-sm font-bold text-[#243642]">Kingdom Studio</span>
+          <div className="pointer-events-auto mb-2.5 w-[min(296px,92vw)] rounded-2xl border-2 border-white/90 bg-[#FCF9F0] p-3.5 text-[#273845] shadow-[0_12px_28px_rgba(16,38,54,0.28)]">
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-bold text-[#243642] whitespace-nowrap">
+                Vino&apos;s CraftLand
+              </span>
               <button
                 type="button"
                 onClick={onToggleMute}
-                className="flex items-center gap-1.5 rounded-lg bg-[#EDE7D9] px-2.5 py-1 text-xs font-semibold text-[#2E4250] hover:bg-[#E2DAC8] cursor-pointer"
+                className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#EDE7D9] px-2.5 py-1 text-xs font-semibold text-[#2E4250] hover:bg-[#E2DAC8] cursor-pointer whitespace-nowrap"
               >
                 {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                 <span>{muted ? 'Muted' : 'Sound On'}</span>
+              </button>
+            </div>
+
+            {/* Mobile quick Redo & Reset View row */}
+            <div className="mb-2.5 grid grid-cols-2 gap-1.5 sm:hidden">
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] ${
+                  canRedo ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-45'
+                }`}
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span>Redo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onResetCamera();
+                  setMenuOpen(false);
+                }}
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] cursor-pointer"
+              >
+                <LocateFixed className="h-3.5 w-3.5" />
+                <span>Center View</span>
               </button>
             </div>
 
@@ -281,7 +386,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onLoadPreset('starter');
                     setMenuOpen(false);
                   }}
-                  className="rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
+                  className="min-h-[38px] rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
                 >
                   Cove Island
                 </button>
@@ -291,7 +396,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onLoadPreset('kingdom');
                     setMenuOpen(false);
                   }}
-                  className="rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
+                  className="min-h-[38px] rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
                 >
                   Royal Bay
                 </button>
@@ -301,7 +406,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     onLoadPreset('ocean');
                     setMenuOpen(false);
                   }}
-                  className="rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
+                  className="min-h-[38px] rounded-lg bg-[#EDE7D9] px-2 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer whitespace-nowrap"
                 >
                   Open Sea
                 </button>
@@ -315,7 +420,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   onScreenshot();
                   setMenuOpen(false);
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-lg bg-[#2C4859] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#233B49] cursor-pointer"
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#2C4859] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#233B49] cursor-pointer"
               >
                 <Camera className="h-3.5 w-3.5" />
                 <span>Screenshot</span>
@@ -326,7 +431,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   setMenuOpen(false);
                   onToggleZenMode();
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
               >
                 <EyeOff className="h-3.5 w-3.5" />
                 <span>Photo Mode</span>
@@ -334,7 +439,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <button
                 type="button"
                 onClick={onExportJson}
-                className="flex items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Save File</span>
@@ -342,12 +447,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg bg-[#EDE7D9] px-3 py-1.5 text-xs font-semibold text-[#2E4250] hover:bg-[#DFD7C4] cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5" />
                 <span>Load File</span>
               </button>
             </div>
+
+            <div className="mt-2.5 border-t border-[#E6DFCE] pt-2 text-[11px] leading-snug text-[#5B6F7D]">
+              Tip: Pinch with 2 fingers to zoom &amp; pan anytime, or tap Look Around to rotate freely.
+            </div>
+
             <input
               ref={fileInputRef}
               type="file"
@@ -358,9 +468,113 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </div>
         )}
 
-        {/* Compact Pop-up Sub-Variant Swatch Row directly above the main strip */}
+        {/* Contextual Look Around Camera Strip (Orbit/Pan toggle + Rotate L/R + Zoom -/+ + Reset) */}
+        {isLookMode && !sunOpen && !menuOpen && (
+          <div className="pointer-events-auto mb-2 flex max-w-[96vw] items-center gap-0.5 sm:gap-1 rounded-full border-2 border-white bg-[#FAF6EC] px-1.5 py-1 text-[#263A47] shadow-[0_6px_18px_rgba(16,38,54,0.26)]">
+            {/* 1-Finger Drag Mode Toggle: Orbit vs Pan */}
+            <div className="flex items-center rounded-full bg-[#EAE2D0] p-0.5">
+              <button
+                type="button"
+                onClick={() => onSetLookDragAction('orbit')}
+                title="Drag to Rotate & Tilt"
+                className={`flex min-h-[34px] sm:min-h-[36px] items-center gap-1 rounded-full px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  lookDragAction === 'orbit'
+                    ? 'bg-[#2C4859] text-white shadow-sm'
+                    : 'text-[#3B5160] hover:text-[#1D303C]'
+                }`}
+              >
+                <Orbit className="h-3.5 w-3.5" />
+                <span>Rotate</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetLookDragAction('pan')}
+                title="Drag to Move Across Island"
+                className={`flex min-h-[34px] sm:min-h-[36px] items-center gap-1 rounded-full px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  lookDragAction === 'pan'
+                    ? 'bg-[#2C4859] text-white shadow-sm'
+                    : 'text-[#3B5160] hover:text-[#1D303C]'
+                }`}
+              >
+                <Hand className="h-3.5 w-3.5" />
+                <span>Move</span>
+              </button>
+            </div>
+
+            <div className="mx-0.5 h-5 w-[1px] bg-[#D8CFBC]" />
+
+            {/* Rotate Left (tap or hold) */}
+            <button
+              type="button"
+              aria-label="Rotate Left"
+              title="Rotate Left (Hold to spin)"
+              {...bindHold(
+                () => onCameraContinuous({ orbitYaw: 1 }),
+                () => onOrbitStep(0.45)
+              )}
+              className="flex h-[36px] w-[36px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full text-[#2A404F] hover:bg-[#EDE6D6] active:scale-95 cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+
+            {/* Rotate Right (tap or hold) */}
+            <button
+              type="button"
+              aria-label="Rotate Right"
+              title="Rotate Right (Hold to spin)"
+              {...bindHold(
+                () => onCameraContinuous({ orbitYaw: -1 }),
+                () => onOrbitStep(-0.45)
+              )}
+              className="flex h-[36px] w-[36px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full text-[#2A404F] hover:bg-[#EDE6D6] active:scale-95 cursor-pointer"
+            >
+              <RotateCw className="h-4 w-4" />
+            </button>
+
+            {/* Zoom Out (tap or hold) */}
+            <button
+              type="button"
+              aria-label="Zoom Out"
+              title="Zoom Out (Hold)"
+              {...bindHold(
+                () => onCameraContinuous({ zoom: 1 }),
+                () => onZoomStep(6)
+              )}
+              className="flex h-[36px] w-[36px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full text-[#2A404F] hover:bg-[#EDE6D6] active:scale-95 cursor-pointer"
+            >
+              <ZoomOut className="h-4 w-4" />
+            </button>
+
+            {/* Zoom In (tap or hold) */}
+            <button
+              type="button"
+              aria-label="Zoom In"
+              title="Zoom In (Hold)"
+              {...bindHold(
+                () => onCameraContinuous({ zoom: -1 }),
+                () => onZoomStep(-6)
+              )}
+              className="flex h-[36px] w-[36px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full text-[#2A404F] hover:bg-[#EDE6D6] active:scale-95 cursor-pointer"
+            >
+              <ZoomIn className="h-4 w-4" />
+            </button>
+
+            {/* Reset View */}
+            <button
+              type="button"
+              aria-label="Reset Camera View"
+              title="Center View (0)"
+              onClick={onResetCamera}
+              className="flex h-[36px] w-[36px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full text-[#2A404F] hover:bg-[#EDE6D6] active:scale-95 cursor-pointer"
+            >
+              <LocateFixed className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Compact Pop-up Sub-Variant Swatch Row when painting */}
         {activeSubOptions && !sunOpen && !menuOpen && (
-          <div className="pointer-events-auto mb-2 flex items-end gap-2">
+          <div className="pointer-events-auto mb-2 flex items-end gap-2.5">
             {activeSubOptions.map((opt) => {
               const isActive = getActiveSubValue() === opt.value;
               return (
@@ -371,7 +585,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   className="group flex flex-col items-center gap-0.5 cursor-pointer focus-visible:outline-none"
                 >
                   <div
-                    className={`sub-swatch flex h-[34px] w-[34px] items-center justify-center rounded-full border-2 border-white bg-[#FAF5E8] shadow-[0_3px_10px_rgba(18,42,58,0.24)] ${
+                    className={`sub-swatch flex h-[38px] w-[38px] sm:h-[34px] sm:w-[34px] items-center justify-center rounded-full border-2 border-white bg-[#FAF5E8] shadow-[0_3px_10px_rgba(18,42,58,0.24)] ${
                       isActive ? 'sub-swatch-active' : ''
                     }`}
                   >
@@ -388,98 +602,133 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </div>
         )}
 
-        {/* Compact Low-Profile Horizontal Medallion Strip */}
-        <div className="pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 sm:gap-2">
-          {TOOL_BUTTONS.map((btn) => {
-            const active = selection.tool === btn.id;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                title={`${btn.title} (${btn.hotkey})`}
-                onClick={() => {
-                  setSunOpen(false);
-                  setMenuOpen(false);
-                  onSelectTool({ ...selection, tool: btn.id });
-                }}
-                className={`dock-medallion relative flex h-[42px] w-[42px] items-center justify-center rounded-full border-[2.5px] border-white bg-[#FAF6EC] shadow-[0_4px_12px_rgba(18,42,58,0.26)] cursor-pointer focus-visible:outline-none ${
-                  active ? 'dock-medallion-active' : ''
-                }`}
-              >
-                <div className="scale-[0.80] flex items-center justify-center">{btn.icon}</div>
-                {/* Hotkey Badge tucked neatly at bottom-left */}
-                <span className="pointer-events-none absolute -bottom-1 -left-0.5 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-[#242B33] text-[9px] font-bold tabular-nums text-white shadow-sm">
-                  {btn.hotkey}
-                </span>
-              </button>
-            );
-          })}
-
-          {/* Subtle breathing divider */}
-          <div className="mx-0.5 hidden h-5 w-[1.5px] rounded-full bg-white/45 sm:block" />
-
-          {/* Undo */}
+        {/* Single-Row Responsive Medallion Dock: pinned Look toggle + scrollable tools on mobile + utility buttons */}
+        <div className="pointer-events-auto flex w-full max-w-[96vw] sm:w-auto items-center justify-center gap-1.5 sm:gap-2">
+          {/* Pinned Look Around Toggle (always 1 tap away on mobile & desktop!) */}
           <button
             type="button"
-            disabled={!canUndo}
-            onClick={onUndo}
-            title="Undo (Ctrl+Z)"
-            className={`dock-medallion flex h-[38px] w-[38px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] ${
-              canUndo ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
-            }`}
-          >
-            <Undo2 className="h-4 w-4" />
-          </button>
-
-          {/* Redo */}
-          <button
-            type="button"
-            disabled={!canRedo}
-            onClick={onRedo}
-            title="Redo (Ctrl+Y)"
-            className={`dock-medallion flex h-[38px] w-[38px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] ${
-              canRedo ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
-            }`}
-          >
-            <Redo2 className="h-4 w-4" />
-          </button>
-
-          {/* Sun / Time-of-Day Orb */}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              if (sunOpen) {
-                onCycleTime();
-              } else {
-                setSunOpen(true);
-              }
-            }}
-            onDoubleClick={onCycleTime}
-            title="Time of Day & Sun Dial (T)"
-            className={`dock-medallion flex h-[42px] w-[42px] items-center justify-center rounded-full border-[2.5px] border-white bg-[#FAF6EC] shadow-[0_4px_12px_rgba(18,42,58,0.26)] cursor-pointer ${
-              sunOpen ? 'dock-medallion-active' : ''
-            }`}
-          >
-            <div className="scale-[0.80] flex items-center justify-center">
-              <SunOrbIcon preset={timePreset} />
-            </div>
-          </button>
-
-          {/* Kingdom Studio / Photo Mode & Save Settings */}
-          <button
-            type="button"
+            aria-label={isLookMode ? 'Exit Look Around Mode' : 'Look Around — Rotate & Zoom'}
+            aria-pressed={isLookMode}
+            title={isLookMode ? 'Look Around Active — Tap to Paint (Space / V)' : 'Look Around — Rotate, Tilt & Zoom (Space / V)'}
             onClick={() => {
               setSunOpen(false);
-              setMenuOpen((prev) => !prev);
+              setMenuOpen(false);
+              onSetInteractionMode(isLookMode ? 'paint' : 'look');
             }}
-            title="Studio Settings, Presets & Photo Mode"
-            className={`dock-medallion flex h-[40px] w-[40px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] cursor-pointer ${
-              menuOpen ? 'dock-medallion-active' : ''
+            className={`dock-medallion relative flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white shadow-[0_4px_12px_rgba(18,42,58,0.28)] cursor-pointer focus-visible:outline-none ${
+              isLookMode
+                ? 'dock-medallion-active bg-[#2C4859] text-white'
+                : 'bg-[#FAF6EC] text-[#2C4252]'
             }`}
           >
-            {menuOpen ? <Compass className="h-4 w-4" /> : <SlidersHorizontal className="h-4 w-4" />}
+            <Orbit className="h-5 w-5" />
+            <span className="pointer-events-none hidden sm:flex absolute -bottom-1 -left-0.5 h-[15px] w-[15px] items-center justify-center rounded-full bg-[#242B33] text-[9px] font-bold text-white shadow-sm">
+              V
+            </span>
           </button>
+
+          <div className="h-5 w-[1.5px] shrink-0 rounded-full bg-white/45" />
+
+          {/* Horizontally scrollable tools strip on phones (single row!), centered on tablets/desktop */}
+          <div className="flex min-w-0 flex-1 sm:flex-none items-center gap-1.5 sm:gap-2 overflow-x-auto sm:overflow-visible no-scrollbar py-2 -my-2 px-1">
+            {TOOL_BUTTONS.map((btn) => {
+              const active = !isLookMode && selection.tool === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  aria-label={btn.title}
+                  title={`${btn.title} (${btn.hotkey})`}
+                  onClick={() => {
+                    setSunOpen(false);
+                    setMenuOpen(false);
+                    onSelectTool({ ...selection, tool: btn.id });
+                  }}
+                  className={`dock-medallion relative flex h-[44px] w-[44px] sm:h-[42px] sm:w-[42px] shrink-0 items-center justify-center rounded-full border-[2.5px] border-white bg-[#FAF6EC] shadow-[0_4px_12px_rgba(18,42,58,0.26)] cursor-pointer focus-visible:outline-none ${
+                    active ? 'dock-medallion-active' : ''
+                  }`}
+                >
+                  <div className="scale-[0.82] sm:scale-[0.80] flex items-center justify-center">{btn.icon}</div>
+                  {/* Hotkey Badge shown on desktop only */}
+                  <span className="pointer-events-none hidden sm:flex absolute -bottom-1 -left-0.5 h-[15px] w-[15px] items-center justify-center rounded-full bg-[#242B33] text-[9px] font-bold tabular-nums text-white shadow-sm">
+                    {btn.hotkey}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-5 w-[1.5px] shrink-0 rounded-full bg-white/45" />
+
+          {/* Pinned Right Utilities */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Undo */}
+            <button
+              type="button"
+              aria-label="Undo"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title="Undo (Ctrl+Z)"
+              className={`dock-medallion flex h-[42px] w-[42px] sm:h-[38px] sm:w-[38px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] ${
+                canUndo ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
+              }`}
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+
+            {/* Redo (inline on sm+, inside Menu on compact phones to keep strip clean & 1-row) */}
+            <button
+              type="button"
+              aria-label="Redo"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title="Redo (Ctrl+Y)"
+              className={`dock-medallion hidden sm:flex h-[38px] w-[38px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] ${
+                canRedo ? 'cursor-pointer opacity-100' : 'cursor-not-allowed opacity-50'
+              }`}
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+
+            {/* Sun / Time-of-Day Orb */}
+            <button
+              type="button"
+              aria-label="Time of Day & Sun Dial"
+              onClick={() => {
+                setMenuOpen(false);
+                if (sunOpen) {
+                  onCycleTime();
+                } else {
+                  setSunOpen(true);
+                }
+              }}
+              onDoubleClick={onCycleTime}
+              title="Time of Day & Sun Dial (T)"
+              className={`dock-medallion flex h-[44px] w-[44px] sm:h-[42px] sm:w-[42px] items-center justify-center rounded-full border-[2.5px] border-white bg-[#FAF6EC] shadow-[0_4px_12px_rgba(18,42,58,0.26)] cursor-pointer ${
+                sunOpen ? 'dock-medallion-active' : ''
+              }`}
+            >
+              <div className="scale-[0.82] sm:scale-[0.80] flex items-center justify-center">
+                <SunOrbIcon preset={timePreset} />
+              </div>
+            </button>
+
+            {/* Settings, Presets & Photo Mode */}
+            <button
+              type="button"
+              aria-label="Studio Settings"
+              onClick={() => {
+                setSunOpen(false);
+                setMenuOpen((prev) => !prev);
+              }}
+              title="Studio Settings, Presets & Photo Mode"
+              className={`dock-medallion flex h-[44px] w-[44px] sm:h-[40px] sm:w-[40px] items-center justify-center rounded-full border-2 border-white bg-[#FAF6EC] text-[#2C4252] shadow-[0_4px_11px_rgba(18,42,58,0.24)] cursor-pointer ${
+                menuOpen ? 'dock-medallion-active' : ''
+              }`}
+            >
+              {menuOpen ? <Compass className="h-4 w-4" /> : <SlidersHorizontal className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
       </div>
     </div>

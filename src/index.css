@@ -9,8 +9,11 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
     touch-action: none;
   }
 }
@@ -23,32 +26,57 @@
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
 }
 
-.dock-medallion:hover {
-  transform: translateY(-4px) scale(1.06);
+@media (hover: hover) {
+  .dock-medallion:hover {
+    transform: translateY(-4px) scale(1.06);
+  }
+  .dock-medallion-active:hover {
+    transform: translateY(-7px) scale(1.1);
+  }
+  .sub-swatch:hover {
+    transform: translateY(-3px) scale(1.08);
+  }
+}
+
+.dock-medallion:active {
+  transform: scale(0.94);
 }
 
 .dock-medallion-active {
-  transform: translateY(-8px) scale(1.13);
-  box-shadow: 0 0 0 3px rgba(255, 245, 200, 0.92), 0 10px 22px rgba(15, 38, 54, 0.36);
-}
-
-.dock-medallion-active:hover {
-  transform: translateY(-9px) scale(1.14);
+  transform: translateY(-6px) scale(1.09);
+  box-shadow: 0 0 0 3px rgba(255, 245, 200, 0.94), 0 10px 22px rgba(15, 38, 54, 0.36);
 }
 
 .sub-swatch {
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms ease;
 }
 
-.sub-swatch:hover {
-  transform: translateY(-3px) scale(1.08);
+.sub-swatch:active {
+  transform: scale(0.94);
 }
 
 .sub-swatch-active {
-  transform: translateY(-4px) scale(1.12);
+  transform: translateY(-4px) scale(1.1);
   box-shadow: 0 0 0 2.5px rgba(255, 244, 196, 0.96), 0 6px 14px rgba(15, 38, 54, 0.34);
 }
 
 .label-shadow {
   text-shadow: 0 1px 3px rgba(14, 34, 48, 0.85), 0 0 8px rgba(14, 34, 48, 0.55);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(1rem, env(safe-area-inset-top));
 }

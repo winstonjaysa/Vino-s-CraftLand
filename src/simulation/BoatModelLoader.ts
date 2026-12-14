@@ -39,9 +39,10 @@ export class BoatModelLibrary {
         loader.load(file, resolve, undefined, reject);
       });
 
+    const base = import.meta.env.BASE_URL;
     this.loadPromise = Promise.allSettled([
-      loadGltfFromDir('/models/boats/yacht_amadis/', 'scene.gltf'),
-      loadGltfFromDir('/models/boats/jute_boat/', 'scene.gltf'),
+      loadGltfFromDir(`${base}models/boats/yacht_amadis/`, 'scene.gltf'),
+      loadGltfFromDir(`${base}models/boats/jute_boat/`, 'scene.gltf'),
     ]).then(([yachtRes, juteRes]) => {
       if (yachtRes.status === 'fulfilled') {
         this.yachtTemplate = this.prepareYacht(yachtRes.value.scene);

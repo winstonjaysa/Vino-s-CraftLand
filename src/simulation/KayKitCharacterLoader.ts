@@ -347,11 +347,12 @@ export class KayKitCharacterLibrary {
         this.loader.load(url, resolve, undefined, reject);
       });
 
+    const base = import.meta.env.BASE_URL;
     this.loadPromise = Promise.all([
-      loadGltf('/models/kaykit/Mannequin_Medium.glb'),
-      loadGltf('/models/kaykit/Rig_Medium_MovementBasic.glb'),
-      loadGltf('/models/kaykit/Rig_Medium_General.glb'),
-      loadGltf('/models/kaykit/Rig_Medium_Simulation.glb'),
+      loadGltf(`${base}models/kaykit/Mannequin_Medium.glb`),
+      loadGltf(`${base}models/kaykit/Rig_Medium_MovementBasic.glb`),
+      loadGltf(`${base}models/kaykit/Rig_Medium_General.glb`),
+      loadGltf(`${base}models/kaykit/Rig_Medium_Simulation.glb`),
     ])
       .then(([charGltf, moveGltf, genGltf, simGltf]) => {
         this.baseScene = charGltf.scene;
