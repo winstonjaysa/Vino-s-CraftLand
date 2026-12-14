@@ -193,7 +193,7 @@ function makeGouacheMat(
 
       // Subtle far-horizon distance mist ONLY (zero haze on the foreground island!)
       float camDistG = length(cameraPosition - vGouacheWorldPos);
-      float hMistG = exp(-max(0.0, vGouacheWorldPos.y) * 0.22) * smoothstep(95.0, 240.0, camDistG) * 0.32;
+      float hMistG = exp(-max(0.0, vGouacheWorldPos.y) * 0.22) * smoothstep(230.0, 440.0, camDistG) * 0.32;
       outgoingLight = mix(outgoingLight, uMistColor, clamp(hMistG, 0.0, 0.36));`
     );
   };
@@ -299,7 +299,7 @@ function makeFoliageGouacheMat(
 
       // Subtle far-distance mist only (zero milky washout on foreground trees!)
       float camDistF = length(cameraPosition - vFolWorldPos);
-      float hMistF = exp(-max(0.0, vFolWorldPos.y) * 0.20) * smoothstep(95.0, 240.0, camDistF) * 0.32;
+      float hMistF = exp(-max(0.0, vFolWorldPos.y) * 0.20) * smoothstep(230.0, 440.0, camDistF) * 0.32;
       vec3 outgoingLight = mix(col, uMistColor, clamp(hMistF, 0.0, 0.36));`
     );
   };

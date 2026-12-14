@@ -35,6 +35,9 @@ const TIME_PRESETS: Record<TimePreset, number> = {
   twilight: 0.94,
 };
 
+const MIN_CAM_DIST = 8.5;
+const MAX_CAM_DIST = 210;
+
 // Pre-allocated lighting colors so applyLighting() performs zero per-frame allocations
 const COL_MORNING_KEY = new THREE.Color('#FFEAD0');
 const COL_MORNING_SKY = new THREE.Color('#B4E2FA');
@@ -236,8 +239,8 @@ export class ScenePipeline {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#9CD1DE');
-    // Push fog far back so the foreground island has ZERO milky haze — only subtle far-horizon mist!
-    this.fog = new THREE.Fog('#9CD1DE', 165, 360);
+    // Push fog far back so the entire island stays crystal clear even at full zoom-out!
+    this.fog = new THREE.Fog('#9CD1DE', 290, 620);
     this.scene.fog = this.fog;
 
     // Gentle environment bounce for external GLB models (boats/villagers/deer)
@@ -253,8 +256,8 @@ export class ScenePipeline {
       this.camDist = 46;
       this.camDistGoal = 46;
     }
-    this.camera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
-    this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.4, 480);
+    this.camera = new THREE.PerspectiveCamera(24, w / h, 0.4, 750);
+    this.reflectCamera = new THREE.PerspectiveCamera(24, w / h, 0.4, 750);
 
     if (!this.isSoftwareGl) {
       const reflRes = this.isTouchDevice ? 384 : 512;
@@ -372,7 +375,7 @@ export class ScenePipeline {
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = 0.12 + Math.random() * (Math.PI * 0.42);
-      const r = 195 + Math.random() * 35;
+      const r = 300 + Math.random() * 55;
       positions[i * 3 + 0] = Math.cos(theta) * Math.cos(phi) * r;
       positions[i * 3 + 1] = Math.sin(phi) * r + 10;
       positions[i * 3 + 2] = Math.sin(theta) * Math.cos(phi) * r;
@@ -521,7 +524,9 @@ export class ScenePipeline {
   }
 
   public zoomStep(delta: number): void {
-    this.camDistGoal = clamp(this.camDistGoal + delta, 8.5, 95);
+    // Multiplicative zoom so tapping +/- feels smooth & responsive at both close-up and wide overview distances
+    const factor = Math.exp(delta * 0.042);
+    this.camDistGoal = clamp(this.camDistGoal * factor, MIN_CAM_DIST, MAX_CAM_DIST);
   }
 
   public setInteractionMode(mode: InteractionMode): void {
@@ -1229,10 +1234,10 @@ export class ScenePipeline {
       const cy = (p0.y + p1.y) * 0.5;
       const angle = Math.atan2(p1.y - p0.y, p1.x - p0.x);
 
-      // Smooth pinch zoom
+      // Smooth pinch zoom across full close-up to wide archipelago range
       if (this.lastPinchDist > 12 && dist > 12) {
         const ratio = this.lastPinchDist / dist;
-        this.camDistGoal = clamp(this.camDistGoal * Math.pow(ratio, 1.05), 8.5, 95);
+        this.camDistGoal = clamp(this.camDistGoal * Math.pow(ratio, 1.1), MIN_CAM_DIST, MAX_CAM_DIST);
       }
 
       // Two-finger pan
@@ -1383,9 +1388,9 @@ export class ScenePipeline {
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const speed = e.ctrlKey ? 0.0055 : 0.0012;
+    const speed = e.ctrlKey ? 0.0065 : 0.0018;
     const factor = Math.exp(e.deltaY * speed);
-    this.camDistGoal = clamp(this.camDistGoal * factor, 8.5, 95);
+    this.camDistGoal = clamp(this.camDistGoal * factor, MIN_CAM_DIST, MAX_CAM_DIST);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -1493,8 +1498,8 @@ export class ScenePipeline {
       );
     }
     if (this.continuousZoom !== 0) {
-      const zFactor = Math.exp(this.continuousZoom * dt * 1.15);
-      this.camDistGoal = clamp(this.camDistGoal * zFactor, 8.5, 95);
+      const zFactor = Math.exp(this.continuousZoom * dt * 1.35);
+      this.camDistGoal = clamp(this.camDistGoal * zFactor, MIN_CAM_DIST, MAX_CAM_DIST);
     }
     this.clampCameraTarget();
 

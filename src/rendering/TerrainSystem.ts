@@ -164,7 +164,7 @@ export class TerrainSystem {
         // Subtle far-distance horizon mist ONLY (zero haze on the foreground island!)
         float camDistT = length(cameraPosition - vWorldPosTerrain);
         float heightFade = exp(-max(0.0, vWorldPosTerrain.y) * 0.24);
-        float distMist = smoothstep(95.0, 240.0, camDistT);
+        float distMist = smoothstep(230.0, 440.0, camDistT);
         outgoingLight = mix(outgoingLight, uMistColor, clamp(heightFade * distMist * 0.34, 0.0, 0.38));`
       );
     };
@@ -269,7 +269,7 @@ export class TerrainSystem {
         vec3 outgoingLight = bladeCol * mix(shadowTint, sunTint, lit);
 
         float camDistG = length(cameraPosition - vGrassWorldPos);
-        float hMistG = exp(-max(0.0, vGrassWorldPos.y) * 0.24) * smoothstep(95.0, 240.0, camDistG) * 0.34;
+        float hMistG = exp(-max(0.0, vGrassWorldPos.y) * 0.24) * smoothstep(230.0, 440.0, camDistG) * 0.34;
         outgoingLight = mix(outgoingLight, uMistColor, clamp(hMistG, 0.0, 0.38));`
       );
     };

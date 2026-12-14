@@ -81,8 +81,8 @@ export class WaterSystem {
         uFoamColor: { value: new THREE.Color('#F4FEFF') },
         uGlintColor: { value: new THREE.Color('#FFFDF2') },
         uFogColor: { value: new THREE.Color('#9CD1DE') },
-        uFogNear: { value: 165.0 },
-        uFogFar: { value: 360.0 },
+        uFogNear: { value: 290.0 },
+        uFogFar: { value: 620.0 },
         uSunDir: { value: new THREE.Vector3(0.55, 0.67, 0.42).normalize() },
         uSunWarmth: { value: 0.0 },
         uTwilight: { value: 0.0 },
@@ -226,7 +226,7 @@ export class WaterSystem {
 
             float edgeFade = smoothstep(0.0, 0.05, reflUv.x) * smoothstep(1.0, 0.95, reflUv.x)
                            * smoothstep(0.0, 0.05, reflUv.y) * smoothstep(1.0, 0.95, reflUv.y);
-            float distFade = 1.0 - smoothstep(95.0, 220.0, vCamDist);
+            float distFade = 1.0 - smoothstep(190.0, 360.0, vCamDist);
             // Only blend strongly where an actual structure/tree/boat/island is reflected (not just empty sky mist!)
             float skyDiff = clamp(length(reflSample - uFogColor) * 3.6, 0.0, 1.0);
             float objectRefl = mix(0.20, 0.56, skyDiff);
@@ -276,11 +276,11 @@ export class WaterSystem {
           float glint1 = starGlints(vWorldPos.xz, uTime);
           float glint2 = starGlints(vWorldPos.xz * 1.52 + vec2(31.7, -19.3), uTime * 1.18);
           float glints = clamp((glint1 + glint2 * 0.7) * (1.0 - totalFoam * 0.85), 0.0, 1.0);
-          glints *= (1.0 - smoothstep(75.0, 180.0, vCamDist));
+          glints *= (1.0 - smoothstep(180.0, 340.0, vCamDist));
           col = mix(col, uGlintColor, glints * (0.82 * (1.0 - uTwilight * 0.65)));
 
           if (uTwilight > 0.12) {
-            float nightFactor = smoothstep(0.12, 0.78, uTwilight) * (1.0 - totalFoam * 0.9) * (1.0 - smoothstep(85.0, 210.0, vCamDist));
+            float nightFactor = smoothstep(0.12, 0.78, uTwilight) * (1.0 - totalFoam * 0.9) * (1.0 - smoothstep(190.0, 360.0, vCamDist));
             vec3 starsA = nightStarReflection(vWorldPos.xz, uTime, w1, w2);
             vec3 starsB = nightStarReflection(vWorldPos.xz * 1.75 + vec2(23.1, -17.4), uTime * 1.25, w2, w1) * 0.65;
             col += (starsA + starsB) * nightFactor * 0.72;
@@ -302,7 +302,7 @@ export class WaterSystem {
       `,
     });
 
-    const geo = new THREE.PlaneGeometry(WORLD_EXTENT * 4.8, WORLD_EXTENT * 4.8, 1, 1);
+    const geo = new THREE.PlaneGeometry(WORLD_EXTENT * 6.5, WORLD_EXTENT * 6.5, 1, 1);
     geo.rotateX(-Math.PI / 2);
 
     this.mesh = new THREE.Mesh(geo, this.material);

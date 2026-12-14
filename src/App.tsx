@@ -12,6 +12,8 @@ import {
 } from './core/types';
 
 const WELCOME_STORAGE_KEY = 'vinos_craftland_welcomed_v1';
+const EXISTING_WORLD_KEY = 'brushland_world_v2';
+const WELCOME_COOKIE_TOKEN = 'vinos_craftland_welcomed=1';
 
 function presetForTime(t: number): TimePreset {
   if (t < 0.34) return 'morning';
@@ -20,12 +22,40 @@ function presetForTime(t: number): TimePreset {
   return 'twilight';
 }
 
+function markUserWelcomed(): void {
+  try {
+    window.localStorage.setItem(WELCOME_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+  try {
+    document.cookie = `${WELCOME_COOKIE_TOKEN}; max-age=31536000; path=/; SameSite=Lax`;
+  } catch {
+    // Ignore cookie restrictions
+  }
+}
+
 function isNewUser(): boolean {
   try {
-    return window.localStorage.getItem(WELCOME_STORAGE_KEY) !== '1';
+    if (window.localStorage.getItem(WELCOME_STORAGE_KEY) === '1') {
+      return false;
+    }
+    // Returning players who already have a saved island are NOT first-time users
+    if (window.localStorage.getItem(EXISTING_WORLD_KEY) !== null) {
+      markUserWelcomed();
+      return false;
+    }
   } catch {
-    return true;
+    // Fall through to cookie check
   }
+  try {
+    if (document.cookie.includes(WELCOME_COOKIE_TOKEN)) {
+      return false;
+    }
+  } catch {
+    // Ignore cookie errors
+  }
+  return true;
 }
 
 const INITIAL_SELECTION: ToolSelection = {
@@ -109,20 +139,20 @@ export default function App() {
     };
   }, []);
 
+  const shouldShowWelcomeRef = useRef<boolean>(isNewUser());
+
   const handleLoadingFinished = useCallback(() => {
     setShowLoading(false);
-    if (isNewUser()) {
+    if (shouldShowWelcomeRef.current) {
+      shouldShowWelcomeRef.current = false;
+      markUserWelcomed();
       setShowWelcome(true);
     }
   }, []);
 
   const handleCloseWelcome = useCallback(() => {
     setShowWelcome(false);
-    try {
-      window.localStorage.setItem(WELCOME_STORAGE_KEY, '1');
-    } catch {
-      // Ignore private-browsing storage errors
-    }
+    markUserWelcomed();
   }, []);
 
   const handleSetInteractionMode = useCallback((mode: InteractionMode) => {
